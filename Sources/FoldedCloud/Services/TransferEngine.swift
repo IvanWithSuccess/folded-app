@@ -70,6 +70,18 @@ public struct TransferItemSnapshot: Identifiable, Sendable, Equatable {
     }
 }
 
+private final class ChunkProgressBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var bytesByPart: [Int: Int64] = [:]
+
+    func update(partIndex: Int, bytes: Int64) -> Int64 {
+        lock.lock()
+        defer { lock.unlock() }
+        bytesByPart[partIndex] = bytes
+        return bytesByPart.values.reduce(0, +)
+    }
+}
+
 public actor TransferEngine {
     private let database: DatabaseManager
     private let tdlib: TDLibService
@@ -255,69 +267,24 @@ public actor TransferEngine {
         let maxChunkBytes = ChunkConstants.maxChunkSize(isPremium: isPremiumAccount, customLimitGB: customChunkLimitGB)
         let plan = StreamChunker.planChunks(totalSize: totalSize, maxChunkSize: maxChunkBytes)
 
-        let chunkProgressLock = NSLock()
-        nonisolated(unsafe) var perChunkUploaded: [Int: Int64] = [:]
+        let maxConcurrency = maxConcurrentChunks
+        let taskPriority: TaskPriority = priority >= .userInteractive ? .userInitiated : .utility
 
         let workTask = Task<FileRecord, Error> { [self] in
-            let uploadedChunks: [ChunkRecord] = try await withThrowingTaskGroup(of: ChunkRecord.self) { group in
-                var results: [ChunkRecord] = []
-                results.reserveCapacity(plan.count)
-                var nextIdx = 0
-
-                func enqueueNext() {
-                    guard nextIdx < plan.count else { return }
-                    let planItem = plan[nextIdx]
-                    nextIdx += 1
-                    group.addTask(priority: priority >= .userInteractive ? .userInitiated : .utility) { [self] in
-                        try Task.checkCancellation()
-                        let prepared = try StreamChunker.prepareChunk(
-                            sourceURL: sourceURL,
-                            fileID: fileID,
-                            plan: planItem,
-                            tempDirectory: self.paths.tempDirectory,
-                            masterKey: activeKey,
-                            fileSalt: fileSalt
-                        )
-                        defer { try? FileManager.default.removeItem(at: prepared.tempFileURL) }
-
-                        let uploaded = try await self.tdlib.uploadDocument(
-                            chatID: activeChatID,
-                            localURL: prepared.tempFileURL,
-                            caption: "FOLDED|v2|\(fileID)|p\(planItem.partIndex)"
-                        ) { sent, _ in
-                            let aggregate = chunkProgressLock.withLock { () -> Int64 in
-                                perChunkUploaded[planItem.partIndex] = min(sent, prepared.storedSize)
-                                return perChunkUploaded.values.reduce(0, +)
-                            }
-                            onProgress?(min(aggregate, totalSize), totalSize)
-                            Task {
-                                await self.updateProgress(taskID: taskID, completed: min(aggregate, totalSize), total: totalSize, startedAt: startedAt)
-                            }
-                        }
-
-                        return ChunkRecord(
-                            fileID: fileID,
-                            chunkID: prepared.chunkID,
-                            chatID: uploaded.chatID,
-                            messageID: uploaded.messageID,
-                            tdFileID: uploaded.remoteFileID,
-                            partIndex: planItem.partIndex,
-                            plainSize: prepared.plainSize,
-                            storedSize: prepared.storedSize,
-                            sha256: prepared.sha256
-                        )
-                    }
-                }
-
-                for _ in 0..<min(maxConcurrentChunks, plan.count) {
-                    enqueueNext()
-                }
-                while let chunk = try await group.next() {
-                    results.append(chunk)
-                    enqueueNext()
-                }
-                return results.sorted { $0.partIndex < $1.partIndex }
-            }
+            let uploadedChunks = try await self.runBoundedUpload(
+                plan: plan,
+                maxConcurrency: maxConcurrency,
+                priority: taskPriority,
+                sourceURL: sourceURL,
+                fileID: fileID,
+                activeChatID: activeChatID,
+                activeKey: activeKey,
+                fileSalt: fileSalt,
+                totalSize: totalSize,
+                taskID: taskID,
+                startedAt: startedAt,
+                onProgress: onProgress
+            )
 
             try Task.checkCancellation()
 
@@ -440,54 +407,25 @@ public actor TransferEngine {
         )
         broadcast()
 
-        let progressLock = NSLock()
-        nonisolated(unsafe) var perChunkDownloaded: [Int: Int64] = [:]
         let activeMasterKey = masterKey
         let maxConcurrency = maxConcurrentChunks
+        let taskPriority: TaskPriority = priority >= .userInteractive ? .userInitiated : .utility
+        let tdPriority = priority.rawValue
 
         let workTask = Task<URL, Error> { [self] in
-            let localChunks: [(Int, URL)] = try await withThrowingTaskGroup(of: (Int, URL).self) { group in
-                var downloaded: [(Int, URL)] = []
-                downloaded.reserveCapacity(chunks.count)
-                var nextIdx = 0
-
-                func enqueueNext() {
-                    guard nextIdx < chunks.count else { return }
-                    let chunk = chunks[nextIdx]
-                    nextIdx += 1
-                    group.addTask(priority: priority >= .userInteractive ? .userInitiated : .utility) { [self] in
-                        try Task.checkCancellation()
-                        let localURL = try await self.tdlib.downloadDocument(
-                            chatID: chunk.chatID,
-                            messageID: chunk.messageID,
-                            remoteFileID: chunk.tdFileID,
-                            priority: priority.rawValue
-                        ) { done, _ in
-                            let agg = progressLock.withLock { () -> Int64 in
-                                perChunkDownloaded[chunk.partIndex] = done
-                                return perChunkDownloaded.values.reduce(0, +)
-                            }
-                            onProgress?(min(agg, file.size), file.size)
-                            Task {
-                                await self.updateProgress(taskID: taskID, completed: min(agg, file.size), total: file.size, startedAt: startedAt)
-                            }
-                        }
-                        return (chunk.partIndex, localURL)
-                    }
-                }
-
-                for _ in 0..<min(maxConcurrency, chunks.count) {
-                    enqueueNext()
-                }
-                while let pair = try await group.next() {
-                    downloaded.append(pair)
-                    enqueueNext()
-                }
-                return downloaded
-            }
+            let localChunks = try await self.runBoundedDownload(
+                chunks: chunks,
+                maxConcurrency: maxConcurrency,
+                priority: taskPriority,
+                tdPriority: tdPriority,
+                fileSize: file.size,
+                taskID: taskID,
+                startedAt: startedAt,
+                onProgress: onProgress
+            )
 
             try Task.checkCancellation()
-            guard await self.isTaskActive(taskID: taskID) else {
+            guard self.isTaskActive(taskID: taskID) else {
                 throw CancellationError()
             }
 
@@ -541,6 +479,138 @@ public actor TransferEngine {
 
     private func isTaskActive(taskID: String) -> Bool {
         tasks[taskID] != nil
+    }
+
+    private nonisolated func runBoundedUpload(
+        plan: [ChunkPlanItem],
+        maxConcurrency: Int,
+        priority: TaskPriority,
+        sourceURL: URL,
+        fileID: String,
+        activeChatID: Int64,
+        activeKey: SymmetricKey?,
+        fileSalt: Data?,
+        totalSize: Int64,
+        taskID: String,
+        startedAt: Date,
+        onProgress: (@Sendable (Int64, Int64) -> Void)?
+    ) async throws -> [ChunkRecord] {
+        let progressBox = ChunkProgressBox()
+        let tempDir = paths.tempDirectory
+        let tdlib = self.tdlib
+
+        return try await withThrowingTaskGroup(of: ChunkRecord.self) { group in
+            var results: [ChunkRecord] = []
+            results.reserveCapacity(plan.count)
+            var nextIdx = 0
+
+            func enqueueNext() {
+                guard nextIdx < plan.count else { return }
+                let planItem = plan[nextIdx]
+                nextIdx += 1
+                group.addTask(priority: priority) { @Sendable in
+                    try Task.checkCancellation()
+                    let prepared = try StreamChunker.prepareChunk(
+                        sourceURL: sourceURL,
+                        fileID: fileID,
+                        plan: planItem,
+                        tempDirectory: tempDir,
+                        masterKey: activeKey,
+                        fileSalt: fileSalt
+                    )
+                    defer { try? FileManager.default.removeItem(at: prepared.tempFileURL) }
+
+                    let uploaded = try await tdlib.uploadDocument(
+                        chatID: activeChatID,
+                        localURL: prepared.tempFileURL,
+                        caption: "FOLDED|v2|\(fileID)|p\(planItem.partIndex)"
+                    ) { sent, _ in
+                        let aggregate = progressBox.update(
+                            partIndex: planItem.partIndex,
+                            bytes: min(sent, prepared.storedSize)
+                        )
+                        let clamped = min(aggregate, totalSize)
+                        onProgress?(clamped, totalSize)
+                        Task {
+                            await self.updateProgress(taskID: taskID, completed: clamped, total: totalSize, startedAt: startedAt)
+                        }
+                    }
+
+                    return ChunkRecord(
+                        fileID: fileID,
+                        chunkID: prepared.chunkID,
+                        chatID: uploaded.chatID,
+                        messageID: uploaded.messageID,
+                        tdFileID: uploaded.remoteFileID,
+                        partIndex: planItem.partIndex,
+                        plainSize: prepared.plainSize,
+                        storedSize: prepared.storedSize,
+                        sha256: prepared.sha256
+                    )
+                }
+            }
+
+            for _ in 0..<min(maxConcurrency, plan.count) {
+                enqueueNext()
+            }
+            while let chunk = try await group.next() {
+                results.append(chunk)
+                enqueueNext()
+            }
+            return results.sorted { $0.partIndex < $1.partIndex }
+        }
+    }
+
+    private nonisolated func runBoundedDownload(
+        chunks: [ChunkRecord],
+        maxConcurrency: Int,
+        priority: TaskPriority,
+        tdPriority: Int,
+        fileSize: Int64,
+        taskID: String,
+        startedAt: Date,
+        onProgress: (@Sendable (Int64, Int64) -> Void)?
+    ) async throws -> [(Int, URL)] {
+        let progressBox = ChunkProgressBox()
+        let tdlib = self.tdlib
+
+        return try await withThrowingTaskGroup(of: (Int, URL).self) { group in
+            var downloaded: [(Int, URL)] = []
+            downloaded.reserveCapacity(chunks.count)
+            var nextIdx = 0
+
+            func enqueueNext() {
+                guard nextIdx < chunks.count else { return }
+                let chunk = chunks[nextIdx]
+                nextIdx += 1
+                group.addTask(priority: priority) { @Sendable in
+                    try Task.checkCancellation()
+                    let localURL = try await tdlib.downloadDocument(
+                        chatID: chunk.chatID,
+                        messageID: chunk.messageID,
+                        remoteFileID: chunk.tdFileID,
+                        priority: tdPriority
+                    ) { done, _ in
+                        let agg = progressBox.update(partIndex: chunk.partIndex, bytes: done)
+                        let clamped = min(agg, fileSize)
+                        onProgress?(clamped, fileSize)
+                        Task {
+                            await self.updateProgress(taskID: taskID, completed: clamped, total: fileSize, startedAt: startedAt)
+                        }
+                    }
+                    return (chunk.partIndex, localURL)
+                }
+            }
+
+            for _ in 0..<min(maxConcurrency, chunks.count) {
+                enqueueNext()
+            }
+            while let pair = try await group.next() {
+                downloaded.append(pair)
+                enqueueNext()
+            }
+            return downloaded
+        }
     }
 
     private func updateProgress(taskID: String, completed: Int64, total: Int64, startedAt: Date) {
