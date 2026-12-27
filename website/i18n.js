@@ -16,7 +16,7 @@ window.FOLDED_I18N = {
     "hero.sub": "Никаких лишних окон. Folded Cloud встраивается прямо в Finder рядом с iCloud Drive, шифрует файлы на MacBook ключом AES-256-GCM и тихо работает из строки меню.",
     "hero.downloadPrefix": "Скачать для macOS ",
     "hero.watch": "Смотреть презентацию (0:28)",
-    "hero.meta4": "58 доказательств Lean 4",
+    "hero.meta4": "59 доказательств Lean 4",
 
     "video.eyebrow": "Видеопрезентация",
     "video.title": "Всё о Folded Cloud за 28 секунд",
