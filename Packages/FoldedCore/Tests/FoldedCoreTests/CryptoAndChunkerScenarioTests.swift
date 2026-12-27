@@ -433,9 +433,10 @@ struct CryptoAndChunkerScenarioTests {
         ) == true)
 
         // 500 MB file (2 chunks) with 10 GB cache and 50 GB free -> fast parallel mode
+        let mb: Int64 = 1024 * 1024
         #expect(DiskSpaceGuard.shouldStreamSequentially(
-            fileSize: 500 * 1024 * 1024,
-            chunkStoredSizes: [250 * 1024 * 1024, 250 * 1024 * 1024],
+            fileSize: 500 * mb,
+            chunkStoredSizes: [250 * mb, 250 * mb],
             cacheLimitBytes: 10 * gb,
             availableDiskBytes: 50 * gb
         ) == false)
