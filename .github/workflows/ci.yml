@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install elan & Lean 4 toolchain
         run: |
@@ -42,7 +42,7 @@ jobs:
     runs-on: macos-15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Run FoldedCore test suite (happy + adversarial)
         run: swift test --package-path Packages/FoldedCore
@@ -61,6 +61,8 @@ jobs:
             -configuration Debug \
             -destination 'platform=macOS,arch=arm64' \
             -only-testing:FoldedCloudTests \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY="-" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
@@ -73,6 +75,8 @@ jobs:
             -scheme FoldedCloud \
             -configuration Release \
             -destination 'platform=macOS,arch=arm64' \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY="-" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \

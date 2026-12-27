@@ -1,6 +1,6 @@
 import AppKit
 import SwiftUI
-import UserNotifications
+@preconcurrency import UserNotifications
 
 @MainActor
 final class AppLifecycleDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {

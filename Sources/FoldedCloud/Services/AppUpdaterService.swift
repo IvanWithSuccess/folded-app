@@ -1,7 +1,7 @@
 import AppKit
 import FoldedCore
 import Foundation
-import UserNotifications
+@preconcurrency import UserNotifications
 
 public enum AppUpdateState: Equatable, Sendable {
     case idle
