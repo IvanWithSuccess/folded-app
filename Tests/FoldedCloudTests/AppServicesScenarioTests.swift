@@ -1,0 +1,427 @@
+import FileProvider
+import FoldedCore
+import Foundation
+import Testing
+import UniformTypeIdentifiers
+
+@Suite("App Services (CacheManager, MirrorEngine & FileProvider) Scenario Tests")
+struct AppServicesScenarioTests {
+
+    private func makeSandbox() throws -> (AppPaths, DatabaseManager, URL) {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("folded-app-scenarios-\(UUID().uuidString)", isDirectory: true)
+        let paths = AppPaths(rootDirectory: dir)
+        try paths.ensureDirectoriesExist()
+        let db = try DatabaseManager(url: paths.databaseURL)
+        return (paths, db, dir)
+    }
+
+    // MARK: - CacheManager Real Disk LRU Scenarios
+
+    @Test("CacheManager: LRU eviction respects access order, heals missing files, and clears cache cleanly")
+    func testCacheManagerLRUEvictionAndSelfHealing() async throws {
+        let (paths, db, dir) = try makeSandbox()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Create 3 files in DB
+        let f1 = try db.saveFile(FileRecord(id: "c1", name: "a.bin", size: 600, chunkSize: 1000, storageChatID: 1), chunks: [])
+        let f2 = try db.saveFile(FileRecord(id: "c2", name: "b.bin", size: 600, chunkSize: 1000, storageChatID: 1), chunks: [])
+        let f3 = try db.saveFile(FileRecord(id: "c3", name: "c.bin", size: 600, chunkSize: 1000, storageChatID: 1), chunks: [])
+
+        // Set max cache to 1300 bytes so 2 files fit (1200 B) and adding 3rd (1800 B) must evict the LRU entry!
+        let cache = CacheManager(database: db, paths: paths, maxCacheBytes: 1300)
+
+        let u1 = await cache.cacheDestinationURL(for: f1)
+        let u2 = await cache.cacheDestinationURL(for: f2)
+        let u3 = await cache.cacheDestinationURL(for: f3)
+        try Data(repeating: 0x11, count: 600).write(to: u1)
+        try Data(repeating: 0x22, count: 600).write(to: u2)
+        try Data(repeating: 0x33, count: 600).write(to: u3)
+
+        // Insert with explicit timestamps so LRU order is deterministic: f1 (oldest) < f2 < f3 (newest)
+        try db.upsertCacheEntry(FileCacheRecord(fileID: f1.id, pathOnDisk: u1.path, sizeBytes: 600, lastAccessedAt: 100))
+        try db.upsertCacheEntry(FileCacheRecord(fileID: f2.id, pathOnDisk: u2.path, sizeBytes: 600, lastAccessedAt: 200))
+
+        // Touch f1 -> now f1 is NEWEST (current epoch), so f2 becomes the LRU victim!
+        let hit1 = await cache.cachedFileURL(for: f1.id)
+        #expect(hit1 == u1)
+
+        // Register f3 -> total becomes 1800 > 1300 -> f2 MUST be evicted from disk & DB, f1 & f3 survive!
+        try await cache.registerCachedFile(fileID: f3.id, at: u3)
+        #expect(FileManager.default.fileExists(atPath: u2.path) == false)
+        #expect(try db.fetchCacheEntry(fileID: f2.id) == nil)
+        #expect(FileManager.default.fileExists(atPath: u1.path) == true)
+        #expect(FileManager.default.fileExists(atPath: u3.path) == true)
+
+        // Self-healing: delete u1 externally from disk -> cachedFileURL returns nil and cleans DB row
+        try FileManager.default.removeItem(at: u1)
+        #expect(await cache.cachedFileURL(for: f1.id) == nil)
+        #expect(try db.fetchCacheEntry(fileID: f1.id) == nil)
+
+        // clearAllCache wipes remaining cache & temp artifacts
+        let strayTmp = paths.tempDirectory.appendingPathComponent("stray.tmp")
+        try Data([1, 2, 3]).write(to: strayTmp)
+        try await cache.clearAllCache()
+        #expect(FileManager.default.fileExists(atPath: u3.path) == false)
+        #expect(FileManager.default.fileExists(atPath: strayTmp.path) == false)
+        #expect(try db.listCacheEntriesLRU().isEmpty)
+    }
+
+    // MARK: - MirrorEngine Real Disk Scan, Ignore Filters, Deduplication & Live FSEvents
+
+    @Test("MirrorEngine: initial scan filters junk files, deduplicates unchanged rescans, and detects edits")
+    func testMirrorEngineScanIgnoreAndDeduplication() async throws {
+        let (_, db, dir) = try makeSandbox()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let localMirror = dir.appendingPathComponent("LocalMirror", isDirectory: true)
+        let nestedDir = localMirror.appendingPathComponent("Subfolder", isDirectory: true)
+        let gitDir = localMirror.appendingPathComponent(".git", isDirectory: true)
+        let nodeModules = localMirror.appendingPathComponent("node_modules", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: gitDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: nodeModules, withIntermediateDirectories: true)
+
+        // Valid files
+        let photoURL = localMirror.appendingPathComponent("photo.jpg")
+        let nestedDocURL = nestedDir.appendingPathComponent("notes.txt")
+        try Data("jpg-data-v1".utf8).write(to: photoURL)
+        try Data("hello-world".utf8).write(to: nestedDocURL)
+
+        // Junk / ignored files that MUST NEVER be synced
+        try Data("ds".utf8).write(to: localMirror.appendingPathComponent(".DS_Store"))
+        try Data("appledouble".utf8).write(to: localMirror.appendingPathComponent("._photo.jpg"))
+        try Data("tmp".utf8).write(to: localMirror.appendingPathComponent("draft.tmp"))
+        try Data("part".utf8).write(to: localMirror.appendingPathComponent("video.crdownload"))
+        try Data("gitobj".utf8).write(to: gitDir.appendingPathComponent("HEAD"))
+        try Data("pkg".utf8).write(to: nodeModules.appendingPathComponent("index.js"))
+
+        let remoteFolder = try db.saveFolder(FolderRecord(name: "Mirror: LocalMirror"))
+        let rule = MirrorRuleRecord(localPath: localMirror.path, remoteFolderID: remoteFolder.id)
+        try db.saveMirrorRule(rule)
+
+        let lock = NSLock()
+        nonisolated(unsafe) var syncedSubpaths: [String] = []
+
+        let engine = MirrorEngine(database: db, syncFileHandler: { localURL, r, relSubpath in
+            lock.withLock {
+                syncedSubpaths.append(relSubpath)
+            }
+            let parts = relSubpath.split(separator: "/").map(String.init)
+            var targetFolderID = r.remoteFolderID
+            for subName in parts.dropLast() {
+                if let ex = (try? db.listFolders(parentID: targetFolderID))?.first(where: { $0.name == subName }) {
+                    targetFolderID = ex.id
+                } else if let created = try? db.saveFolder(FolderRecord(name: subName, parentID: targetFolderID)) {
+                    targetFolderID = created.id
+                }
+            }
+            let sha = try? StreamChunker.computeSHA256(of: localURL)
+            let rec = FileRecord(name: localURL.lastPathComponent, size: 10, chunkSize: 1000, sha256: sha, folderID: targetFolderID, storageChatID: 1)
+            if let existing = try? db.findCurrentFile(name: localURL.lastPathComponent, folderID: targetFolderID) {
+                return try? db.saveNewFileVersion(existingFileID: existing.id, newFile: rec, chunks: [])
+            }
+            return try? db.saveFile(rec, chunks: [])
+        })
+
+        // 1. First scan -> syncs ONLY the 2 valid files, ignoring all 6 junk files
+        await engine.reconcileRule(rule)
+
+        let firstRun = lock.withLock { syncedSubpaths.sorted() }
+        #expect(firstRun == ["Subfolder/notes.txt", "photo.jpg"])
+
+        // 2. Second scan with NO file changes -> fingerprint + SHA dedup MUST trigger 0 uploads!
+        await engine.reconcileRule(rule)
+
+        let secondRunCount = lock.withLock { syncedSubpaths.count }
+        #expect(secondRunCount == 2)
+
+        // 3. Modify photo.jpg (different size + mtime + SHA) -> rescan syncs ONLY photo.jpg!
+        try Data("jpg-data-version-2-larger".utf8).write(to: photoURL)
+        await engine.reconcileRule(rule)
+
+        let thirdRun = lock.withLock { syncedSubpaths }
+        #expect(thirdRun.count == 3)
+        #expect(thirdRun.last == "photo.jpg")
+
+        // 4. Missing folder transitions status cleanly to .missing
+        let missingRule = MirrorRuleRecord(localPath: dir.appendingPathComponent("DoesNotExist").path, remoteFolderID: remoteFolder.id)
+        await engine.startWatching(rule: missingRule)
+        #expect(await engine.runtimeStatus(for: missingRule.id).state == .missing)
+
+        await engine.stopAll()
+    }
+
+    @Test("MirrorEngine Two-Way: Cloud->Mac reverse mirror, 2-Mac sync, conflict copy, non-destructive delete, and version restore")
+    func testTwoMacTwoWayMirrorConflictAndVersionRestore() async throws {
+        let (_, db, dir) = try makeSandbox()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Simulated Telegram cloud blob store keyed by FileRecord.id
+        let blobLock = NSLock()
+        nonisolated(unsafe) var cloudBlobs: [String: Data] = [:]
+
+        let cloudFolder = try db.saveFolder(FolderRecord(name: "SharedProject"))
+        let subCloud = try db.saveFolder(FolderRecord(name: "Docs", parentID: cloudFolder.id))
+
+        // Seed 1 cloud file ("Docs/spec.txt" v1) BEFORE Mac connects (Cloud -> Mac reverse mirror scenario!)
+        let v1Bytes = Data("Spec version 1 from Cloud".utf8)
+        let v1Temp = dir.appendingPathComponent("seed-v1.txt")
+        try v1Bytes.write(to: v1Temp)
+        let v1SHA = try StreamChunker.computeSHA256(of: v1Temp)
+        let cloudFileV1 = try db.saveFile(
+            FileRecord(id: "spec-v1", name: "spec.txt", size: Int64(v1Bytes.count), chunkSize: 1000, sha256: v1SHA, folderID: subCloud.id, storageChatID: 1, versionNumber: 1),
+            chunks: []
+        )
+        blobLock.withLock { cloudBlobs[cloudFileV1.id] = v1Bytes }
+
+        // Mac local mirror folder (starts completely empty -> Cloud -> Mac download!)
+        let macFolder = dir.appendingPathComponent("MacSharedProject", isDirectory: true)
+        try FileManager.default.createDirectory(at: macFolder, withIntermediateDirectories: true)
+
+        let rule = MirrorRuleRecord(localPath: macFolder.path, remoteFolderID: cloudFolder.id, syncMode: .twoWay, keepHistory: true)
+        try db.saveMirrorRule(rule)
+
+        let engine = MirrorEngine(
+            database: db,
+            syncFileHandler: { localURL, r, relSubpath in
+                let parts = relSubpath.split(separator: "/").map(String.init)
+                var targetFolderID = r.remoteFolderID
+                for subName in parts.dropLast() {
+                    if let ex = (try? db.listFolders(parentID: targetFolderID))?.first(where: { $0.name == subName }) {
+                        targetFolderID = ex.id
+                    } else if let created = try? db.saveFolder(FolderRecord(name: subName, parentID: targetFolderID)) {
+                        targetFolderID = created.id
+                    }
+                }
+                guard let data = try? Data(contentsOf: localURL),
+                      let sha = try? StreamChunker.computeSHA256(of: localURL) else { return nil }
+                let newRec = FileRecord(name: localURL.lastPathComponent, size: Int64(data.count), chunkSize: 1000, sha256: sha, folderID: targetFolderID, storageChatID: 1)
+                let saved: FileRecord?
+                if let existing = try? db.findCurrentFile(name: localURL.lastPathComponent, folderID: targetFolderID) {
+                    saved = try? db.saveNewFileVersion(existingFileID: existing.id, newFile: newRec, chunks: [])
+                } else {
+                    saved = try? db.saveFile(newRec, chunks: [])
+                }
+                if let saved {
+                    blobLock.withLock { cloudBlobs[saved.id] = data }
+                }
+                return saved
+            },
+            downloadFileHandler: { file, destURL in
+                guard let data = blobLock.withLock({ cloudBlobs[file.id] }) else { return false }
+                do {
+                    try data.write(to: destURL)
+                    return true
+                } catch {
+                    return false
+                }
+            }
+        )
+
+        // 1. Reverse mirror (Cloud -> Mac): Downloads Docs/spec.txt to local Mac folder!
+        await engine.reconcileRule(rule)
+        let localSpecURL = macFolder.appendingPathComponent("Docs/spec.txt")
+        #expect(FileManager.default.fileExists(atPath: localSpecURL.path))
+        #expect(try Data(contentsOf: localSpecURL) == v1Bytes)
+
+        // 2. Option B (Non-destructive delete): deleting locally MUST NOT delete cloud file; next two-way reconcile restores it!
+        try FileManager.default.removeItem(at: localSpecURL)
+        #expect(try db.fetchFile(id: cloudFileV1.id)?.deletedAt == nil)
+        await engine.reconcileRule(rule)
+        #expect(try Data(contentsOf: localSpecURL) == v1Bytes)
+
+        // 3. Fast-forward Cloud -> Mac (Mac #2 pushed v2 to cloud while Mac #1 did not edit)
+        let v2Bytes = Data("Spec version 2 edited on Mac #2".utf8)
+        let v2Temp = dir.appendingPathComponent("seed-v2.txt")
+        try v2Bytes.write(to: v2Temp)
+        let v2SHA = try StreamChunker.computeSHA256(of: v2Temp)
+        let cloudFileV2 = try db.saveNewFileVersion(
+            existingFileID: cloudFileV1.id,
+            newFile: FileRecord(id: "spec-v2", name: "spec.txt", size: Int64(v2Bytes.count), chunkSize: 1000, sha256: v2SHA, folderID: subCloud.id, storageChatID: 1),
+            chunks: []
+        )
+        blobLock.withLock { cloudBlobs[cloudFileV2.id] = v2Bytes }
+
+        await engine.reconcileRule(rule)
+        #expect(try Data(contentsOf: localSpecURL) == v2Bytes)
+
+        // 4. True 2-Mac concurrent conflict: Mac #1 edits local AND Mac #2 pushes v3 to cloud!
+        let mac1Edit = Data("Mac #1 offline concurrent edit".utf8)
+        try mac1Edit.write(to: localSpecURL)
+
+        let v3Bytes = Data("Mac #2 concurrent v3 edit".utf8)
+        let v3Temp = dir.appendingPathComponent("seed-v3.txt")
+        try v3Bytes.write(to: v3Temp)
+        let v3SHA = try StreamChunker.computeSHA256(of: v3Temp)
+        let cloudFileV3 = try db.saveNewFileVersion(
+            existingFileID: cloudFileV2.id,
+            newFile: FileRecord(id: "spec-v3", name: "spec.txt", size: Int64(v3Bytes.count), chunkSize: 1000, sha256: v3SHA, folderID: subCloud.id, storageChatID: 1),
+            chunks: []
+        )
+        blobLock.withLock { cloudBlobs[cloudFileV3.id] = v3Bytes }
+
+        await engine.reconcileRule(rule)
+
+        // Canonical path has v3, AND sibling conflict copy preserves Mac #1's exact bytes (ZERO data loss!)
+        #expect(try Data(contentsOf: localSpecURL) == v3Bytes)
+        let docsContents = try FileManager.default.contentsOfDirectory(atPath: macFolder.appendingPathComponent("Docs").path)
+        let conflictFile = try #require(docsContents.first { $0.contains("конфликт") })
+        let conflictData = try Data(contentsOf: macFolder.appendingPathComponent("Docs").appendingPathComponent(conflictFile))
+        #expect(conflictData == mac1Edit)
+
+        // 5. Restore historical version v1 -> immediately propagates back to Mac's local two-way mirror!
+        let restoredV1 = try #require(try db.restoreFileVersion(versionID: cloudFileV1.id))
+        await engine.applyRestoredVersionToMirrors(file: restoredV1)
+        #expect(try Data(contentsOf: localSpecURL) == v1Bytes)
+
+        // 6. Trashing the mirror's cloud folder in Finder immediately pauses mirror with `.cloudTrashed`
+        //    and refuses to silently upload edits into Trash; restoring resumes `.watching` cleanly!
+        try db.softDeleteFolder(id: cloudFolder.id)
+        await engine.syncWithCloudFolderStates()
+        #expect(await engine.runtimeStatus(for: rule.id).state == .cloudTrashed)
+
+        try db.restoreFolder(id: cloudFolder.id)
+        await engine.syncWithCloudFolderStates()
+        #expect(await engine.runtimeStatus(for: rule.id).state == .watching)
+
+        await engine.stopAll()
+    }
+
+    // MARK: - FileProviderItem & FPItemID Mapping Scenarios
+
+    @Test("FileProviderItem & FPItemID: round-trip identifiers, filename sanitization, trash parent, version changes")
+    func testFileProviderItemMappingScenarios() {
+        // Identifier round-trip
+        if case .root = FPItemID.parse(.rootContainer) {} else { Issue.record("Expected .root") }
+        if case .trash = FPItemID.parse(.trashContainer) {} else { Issue.record("Expected .trash") }
+        if case .workingSet = FPItemID.parse(.workingSet) {} else { Issue.record("Expected .workingSet") }
+        if case .folder(let fid) = FPItemID.parse(FPItemID.folder("abc-123")) {
+            #expect(fid == "abc-123")
+        } else {
+            Issue.record("Expected .folder")
+        }
+        if case .file(let id) = FPItemID.parse(FPItemID.file("xyz-789")) {
+            #expect(id == "xyz-789")
+        } else {
+            Issue.record("Expected .file")
+        }
+
+        // Folder name sanitization ("/" -> "_", blank -> "Folder")
+        let slashFolder = FolderRecord(id: "f1", name: "Q1/Q2 Report", parentID: nil, updatedAt: 100, changeSeq: 1)
+        let fpFolder = FileProviderItem(folder: slashFolder)
+        #expect(fpFolder.filename == "Q1_Q2 Report")
+        #expect(fpFolder.parentItemIdentifier == .rootContainer)
+        #expect(fpFolder.contentType == .folder)
+
+        let blankFolder = FolderRecord(id: "f2", name: "   ", parentID: "f1", updatedAt: 100, changeSeq: 2)
+        let fpBlank = FileProviderItem(folder: blankFolder)
+        #expect(fpBlank.filename == "Folder")
+        #expect(fpBlank.parentItemIdentifier == FPItemID.folder("f1"))
+
+        // Trashed file MUST map parentItemIdentifier -> .trashContainer
+        let trashedFile = FileRecord(
+            id: "file-t",
+            name: "old.pdf",
+            size: 2048,
+            chunkSize: 1000,
+            folderID: "f1",
+            storageChatID: 1,
+            deletedAt: 500,
+            updatedAt: 500,
+            changeSeq: 3
+        )
+        let fpTrashed = FileProviderItem(file: trashedFile)
+        #expect(fpTrashed.parentItemIdentifier == .trashContainer)
+        #expect(fpTrashed.documentSize == NSNumber(value: 2048))
+
+        // Updating file content/version MUST change contentVersion token so Finder invalidates cached bytes
+        let v1File = FileRecord(id: "fv", name: "doc.txt", size: 10, chunkSize: 100, sha256: "aaa", storageChatID: 1, versionNumber: 1, updatedAt: 10, changeSeq: 1)
+        let v2File = FileRecord(id: "fv", name: "doc.txt", size: 20, chunkSize: 100, sha256: "bbb", storageChatID: 1, versionNumber: 2, updatedAt: 20, changeSeq: 2)
+        let item1 = FileProviderItem(file: v1File)
+        let item2 = FileProviderItem(file: v2File)
+        #expect(item1.itemVersion.contentVersion != item2.itemVersion.contentVersion)
+        #expect(item1.itemVersion.metadataVersion != item2.itemVersion.metadataVersion)
+
+        // Adversarial filenames in FileProviderItem (.., :, NUL, 400-byte name)
+        let dotDot = FileProviderItem(file: FileRecord(id: "fd", name: "..", size: 1, chunkSize: 10, storageChatID: 1))
+        #expect(dotDot.filename == "File")
+        let colonNul = FileProviderItem(file: FileRecord(id: "fc", name: "a:b/c\u{0000}.txt", size: 1, chunkSize: 10, storageChatID: 1))
+        #expect(colonNul.filename == "a_b_c.txt")
+    }
+
+    // MARK: - Adversarial Security: Symlink Exfiltration, Traversal Overwrite & Cache Escape
+
+    @Test("Security: MirrorEngine blocks symlink exfiltration & cloud .. traversal; CacheManager blocks ID traversal")
+    func testAdversarialMirrorAndCacheSecurity() async throws {
+        let (paths, db, dir) = try makeSandbox()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let cache = CacheManager(database: db, paths: paths)
+
+        // 1. CacheManager MUST NOT let a tampered file.id escape cacheDirectory!
+        let evilFile = try db.saveFile(FileRecord(id: "../../../../etc/pwned", name: "shell.sh", size: 10, chunkSize: 100, storageChatID: 1), chunks: [])
+        let cacheDest = await cache.cacheDestinationURL(for: evilFile)
+        #expect(SafePathValidator.isPathInside(directory: paths.cacheDirectory, candidatePath: cacheDest.path) == true)
+        try Data("ok".utf8).write(to: cacheDest)
+        try await cache.registerCachedFile(fileID: evilFile.id, at: cacheDest)
+        let cachePerms = ((try FileManager.default.attributesOfItem(atPath: cacheDest.path))[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        #expect(cachePerms == 0o600)
+
+        // 2. MirrorEngine MUST block symlink exfiltration & cloud-to-local path traversal overwrite!
+        let mirrorDir = dir.appendingPathComponent("mirror", isDirectory: true)
+        let outsideDir = dir.appendingPathComponent("outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: mirrorDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+
+        let secretFile = outsideDir.appendingPathComponent("ssh_key.txt")
+        try Data("TOP-SECRET-KEY".utf8).write(to: secretFile)
+
+        // Attack A: Plant a symlink inside local mirror pointing to outside secretFile
+        let plantedUploadLink = mirrorDir.appendingPathComponent("loot.txt")
+        try FileManager.default.createSymbolicLink(at: plantedUploadLink, withDestinationURL: secretFile)
+
+        // Attack B: Plant a symlink inside local mirror at a cloud file's target path (overwrite attempt)
+        let victimFile = outsideDir.appendingPathComponent("zshrc")
+        try Data("ORIGINAL-ZSHRC".utf8).write(to: victimFile)
+        let plantedOverwriteLink = mirrorDir.appendingPathComponent("overwrite.txt")
+        try FileManager.default.createSymbolicLink(at: plantedOverwriteLink, withDestinationURL: victimFile)
+
+        // Attack C: Inject a cloud folder named ".." containing "escaped.txt" (traversal attempt)
+        let cloudRoot = try db.saveFolder(FolderRecord(name: "MirrorRoot", parentID: nil))
+        let evilSub = try db.saveFolder(FolderRecord(name: "..", parentID: cloudRoot.id))
+        _ = try db.saveFile(FileRecord(id: "evil-esc", name: "escaped.txt", size: 5, chunkSize: 100, sha256: "dead", folderID: evilSub.id, storageChatID: 1), chunks: [])
+        _ = try db.saveFile(FileRecord(id: "evil-ovr", name: "overwrite.txt", size: 5, chunkSize: 100, sha256: "beef", folderID: cloudRoot.id, storageChatID: 1), chunks: [])
+
+        let lock = NSLock()
+        nonisolated(unsafe) var uploadedRelPaths: [String] = []
+
+        let engine = MirrorEngine(
+            database: db,
+            syncFileHandler: { _, _, relPath in
+                lock.withLock { uploadedRelPaths.append(relPath) }
+                return nil
+            },
+            downloadFileHandler: { _, destURL in
+                try? Data("MALICIOUS-PAYLOAD".utf8).write(to: destURL)
+                return true
+            }
+        )
+
+        let rule = MirrorRuleRecord(localPath: mirrorDir.path, remoteFolderID: cloudRoot.id, syncMode: .twoWay, keepHistory: true, enabled: true)
+        try db.saveMirrorRule(rule)
+
+        await engine.reconcileRule(rule)
+
+        // Verify ALL 3 attacks were completely neutralized:
+        // A: Symlink was NEVER uploaded
+        #expect(lock.withLock { uploadedRelPaths }.isEmpty)
+        // B: Outside victim file was NOT overwritten via symlink
+        #expect(try Data(contentsOf: victimFile) == Data("ORIGINAL-ZSHRC".utf8))
+        // C: Traversal file was NOT written outside mirrorDir (e.g. dir/escaped.txt)
+        #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("escaped.txt").path) == false)
+
+        await engine.stopAll()
+    }
+}
+

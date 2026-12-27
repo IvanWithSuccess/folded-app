@@ -1,0 +1,197 @@
+name: Release · macOS DMG & Auto-Update
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without leading v (e.g. 2.0.0)'
+        required: true
+        type: string
+      prerelease:
+        description: 'Mark as Pre-release on GitHub'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Pre-Release Tests & Lean Proofs
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run FoldedCore tests
+        run: swift test --package-path Packages/FoldedCore
+
+      - name: Verify Lean 4 proofs
+        run: |
+          curl https://elan.lean-lang.org/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
+          export PATH="$HOME/.elan/bin:$PATH"
+          cd FormalVerification
+          lake build
+          if grep -rn "sorry\|axiom " FoldedProofs FoldedProofs.lean; then
+            echo "::error::Found forbidden sorry or custom axiom!"
+            exit 1
+          fi
+
+  build-and-release:
+    name: Build, Package & Publish GitHub Release
+    needs: verify
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version & tag metadata
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            RAW_VER="${{ inputs.version }}"
+            VERSION="${RAW_VER#v}"
+            TAG="v${VERSION}"
+            PRERELEASE="${{ inputs.prerelease }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+            if [[ "$VERSION" == *"-"* ]]; then
+              PRERELEASE="true"
+            else
+              PRERELEASE="false"
+            fi
+          fi
+          BUILD_NUM="${GITHUB_RUN_NUMBER}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${BUILD_NUM}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Releasing Folded Cloud ${VERSION} (build ${BUILD_NUM}, tag ${TAG}, prerelease=${PRERELEASE})"
+
+      - name: Configure Secrets.xcconfig from GitHub Secrets
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          DEVELOPMENT_TEAM: ${{ secrets.DEVELOPMENT_TEAM }}
+          APP_GROUP_ID: ${{ secrets.APP_GROUP_ID }}
+        run: |
+          cat > Config/Secrets.xcconfig <<EOF
+          TELEGRAM_API_ID = ${TELEGRAM_API_ID:-0}
+          TELEGRAM_API_HASH = ${TELEGRAM_API_HASH:-}
+          DEVELOPMENT_TEAM = ${DEVELOPMENT_TEAM:-}
+          EOF
+          if [ -n "${APP_GROUP_ID:-}" ]; then
+            echo "APP_GROUP_ID = ${APP_GROUP_ID}" >> Config/Secrets.xcconfig
+          fi
+
+      - name: Import Apple Developer ID certificate (if configured)
+        id: signing
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          if [ -n "${MACOS_CERT_P12:-}" ] && [ -n "${MACOS_CERT_PASSWORD:-}" ]; then
+            KEYCHAIN_PATH="$RUNNER_TEMP/folded-signing.keychain-db"
+            KC_PASS="${KEYCHAIN_PASSWORD:-folded-ci-temp-pass}"
+            security create-keychain -p "$KC_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KC_PASS" "$KEYCHAIN_PATH"
+            echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security list-keychain -d user -s "$KEYCHAIN_PATH"
+            rm -f "$RUNNER_TEMP/cert.p12"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install XcodeGen & stamp release version
+        run: |
+          brew install xcodegen
+          sed -i '' "s/MARKETING_VERSION: \".*\"/MARKETING_VERSION: \"${{ steps.meta.outputs.version }}\"/" project.yml
+          sed -i '' "s/CURRENT_PROJECT_VERSION: \".*\"/CURRENT_PROJECT_VERSION: \"${{ steps.meta.outputs.build_number }}\"/" project.yml
+          xcodegen generate
+
+      - name: Build Release Folded Cloud.app (arm64)
+        env:
+          DEVELOPMENT_TEAM: ${{ secrets.DEVELOPMENT_TEAM }}
+          DEVELOPER_ID_IDENTITY: ${{ secrets.DEVELOPER_ID_IDENTITY }}
+        run: |
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ] && [ -n "${DEVELOPER_ID_IDENTITY:-}" ]; then
+            xcodebuild \
+              -project FoldedCloud.xcodeproj \
+              -scheme FoldedCloud \
+              -configuration Release \
+              -destination 'platform=macOS,arch=arm64' \
+              -derivedDataPath build/DerivedData \
+              CODE_SIGN_STYLE=Manual \
+              CODE_SIGN_IDENTITY="${DEVELOPER_ID_IDENTITY}" \
+              DEVELOPMENT_TEAM="${DEVELOPMENT_TEAM}" \
+              OTHER_CODE_SIGN_FLAGS="--timestamp --options=runtime" \
+              build
+          else
+            xcodebuild \
+              -project FoldedCloud.xcodeproj \
+              -scheme FoldedCloud \
+              -configuration Release \
+              -destination 'platform=macOS,arch=arm64' \
+              -derivedDataPath build/DerivedData \
+              CODE_SIGN_IDENTITY="-" \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGNING_ALLOWED=YES \
+              build
+          fi
+
+      - name: Package DMG, Auto-Update ZIP & SHA256SUMS.txt
+        run: |
+          chmod +x scripts/package-release.sh
+          ./scripts/package-release.sh \
+            "build/DerivedData/Build/Products/Release/Folded Cloud.app" \
+            "${{ steps.meta.outputs.version }}" \
+            "dist"
+
+      - name: Notarize DMG with Apple notarytool (if configured)
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          DEVELOPMENT_TEAM: ${{ secrets.DEVELOPMENT_TEAM }}
+        run: |
+          DMG_PATH="dist/FoldedCloud-${{ steps.meta.outputs.version }}-macos-arm64.dmg"
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ] && [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ] && [ -n "${DEVELOPMENT_TEAM:-}" ]; then
+            xcrun notarytool submit "$DMG_PATH" \
+              --apple-id "$APPLE_ID" \
+              --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+              --team-id "$DEVELOPMENT_TEAM" \
+              --wait
+            xcrun stapler staple "$DMG_PATH"
+            # Refresh SHA256SUMS.txt after stapling the notarization ticket into the DMG
+            (cd dist && shasum -a 256 "FoldedCloud-${{ steps.meta.outputs.version }}-macos-arm64.dmg" "FoldedCloud-${{ steps.meta.outputs.version }}-macos-arm64.zip" > SHA256SUMS.txt)
+          fi
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "Folded Cloud ${{ steps.meta.outputs.tag }}"
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          body: |
+            ### Установка на macOS (Apple Silicon, macOS 14+)
+            1. Скачайте **`FoldedCloud-${{ steps.meta.outputs.version }}-macos-arm64.dmg`** и перетащите **Folded Cloud** в папку **Программы (Applications)**.
+            2. Запустите приложение и войдите в Telegram по QR-коду или номеру телефона.
+            3. Включите расширение **Folded Cloud** в *Системные настройки → Основные → Объекты входа и расширения → File Providers*.
+
+            > **Обновление существующей установки:** встроенный автообновлятор сам предложит установить `v${{ steps.meta.outputs.version }}` и проверит `SHA256SUMS.txt` перед установкой.
+          files: |
+            dist/FoldedCloud-${{ steps.meta.outputs.version }}-macos-arm64.dmg
+            dist/FoldedCloud-${{ steps.meta.outputs.version }}-macos-arm64.zip
+            dist/SHA256SUMS.txt
+

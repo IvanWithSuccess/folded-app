@@ -1,0 +1,8 @@
+// Default fallback settings (overridden by local gitignored Secrets.xcconfig)
+TELEGRAM_API_ID = 0
+TELEGRAM_API_HASH =
+DEVELOPMENT_TEAM =
+APP_GROUP_ID = $(TeamIdentifierPrefix)com.folded.cloud
+
+#include? "Secrets.xcconfig"
+

@@ -1,0 +1,33 @@
+{
+  "originHash" : "3f9057b1ee4942cfe46ad09e398864d24cebf0a203e3a02c43edfa58a55dcdef",
+  "pins" : [
+    {
+      "identity" : "grdb.swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/groue/GRDB.swift.git",
+      "state" : {
+        "revision" : "ba709ef3c4976c5bde0eea7e997d6a7e31ac1c8d",
+        "version" : "7.12.1"
+      }
+    },
+    {
+      "identity" : "tdlibframework",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/Swiftgram/TDLibFramework",
+      "state" : {
+        "revision" : "83b6df6d95320ca42acb1898d67d1c7a6d1c4182",
+        "version" : "1.8.71-f10611ee"
+      }
+    },
+    {
+      "identity" : "tdlibkit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/Swiftgram/TDLibKit.git",
+      "state" : {
+        "revision" : "8654ff603ad156047b2758ac2e2701687c6b2130",
+        "version" : "1.5.2-tdlib-1.8.71-f10611ee"
+      }
+    }
+  ],
+  "version" : 3
+}

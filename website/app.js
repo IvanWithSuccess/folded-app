@@ -1,0 +1,152 @@
+(() => {
+  const REPO = "IvanWithSuccess/folded-app";
+
+  // 1. Fetch latest GitHub Release tag & direct DMG download link (graceful fallback to /releases/latest)
+  async function hydrateLatestRelease() {
+    try {
+      const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
+        headers: { Accept: "application/vnd.github+json" }
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data || !data.tag_name) return;
+
+      const dmg = (data.assets || []).find(a =>
+        typeof a.name === "string" && a.name.toLowerCase().endsWith(".dmg") &&
+        typeof a.browser_download_url === "string" && a.browser_download_url.startsWith("https://")
+      );
+      const href = dmg ? dmg.browser_download_url : data.html_url;
+      for (const link of document.querySelectorAll("[data-download-dmg]")) {
+        link.href = href;
+      }
+      for (const badge of document.querySelectorAll("[data-release-tag]")) {
+        badge.textContent = data.tag_name;
+      }
+    } catch {
+      // Silent fallback to static /releases/latest link
+    }
+  }
+  hydrateLatestRelease();
+
+  // 2. Interactive Video Presentation Chapters
+  const video = document.getElementById("presentation-video");
+  const chapterBtns = Array.from(document.querySelectorAll(".chapter-btn"));
+  if (video && chapterBtns.length) {
+    chapterBtns.forEach(btn => {
+      btn.addEventListener("click", () => {
+        const sec = Number(btn.dataset.time || 0);
+        video.currentTime = sec;
+        video.play().catch(() => {});
+        updateActiveChapter(sec);
+      });
+    });
+
+    function updateActiveChapter(time) {
+      let current = chapterBtns[0];
+      for (const btn of chapterBtns) {
+        if (time >= Number(btn.dataset.time || 0) - 0.15) {
+          current = btn;
+        }
+      }
+      for (const btn of chapterBtns) {
+        btn.setAttribute("aria-current", btn === current ? "true" : "false");
+      }
+    }
+
+    video.addEventListener("timeupdate", () => updateActiveChapter(video.currentTime));
+  }
+
+  // 3. Native <dialog> Screenshot Lightbox (with Safari fallback for closedby="any")
+  const lightbox = document.getElementById("screenshot-lightbox");
+  const lightboxImg = document.getElementById("lightbox-img");
+  const lightboxTitle = document.getElementById("lightbox-title");
+
+  if (lightbox && lightboxImg && lightboxTitle) {
+    for (const trigger of document.querySelectorAll(".screen-shot-btn")) {
+      trigger.addEventListener("click", () => {
+        const img = trigger.querySelector("img");
+        if (!img) return;
+        lightboxImg.src = img.currentSrc || img.src;
+        lightboxImg.alt = img.alt;
+        lightboxTitle.textContent = trigger.dataset.caption || img.alt;
+        lightbox.showModal();
+      });
+    }
+
+    // Modern Web Guidance fallback for browsers without native <dialog closedby="any"> (Safari)
+    if (!("closedBy" in HTMLDialogElement.prototype)) {
+      const outside = (e, dlg) => {
+        const r = dlg.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      let pressedOutside = false;
+      lightbox.addEventListener("pointerdown", e => {
+        pressedOutside = outside(e, lightbox);
+      });
+      lightbox.addEventListener("pointerup", e => {
+        if (pressedOutside && outside(e, lightbox)) {
+          lightbox.close();
+        }
+      });
+    }
+  }
+
+  // 4. Instant Search Filter across Button Guide & Troubleshooting FAQ
+  const searchInput = document.getElementById("docs-search");
+  const guideCards = Array.from(document.querySelectorAll(".screen-card"));
+  const faqItems = Array.from(document.querySelectorAll("#troubleshooting-accordion > details"));
+  const emptyGuide = document.getElementById("guide-empty");
+  const emptyFaq = document.getElementById("faq-empty");
+
+  if (searchInput) {
+    searchInput.addEventListener("input", () => {
+      const q = searchInput.value.trim().toLowerCase();
+
+      let visibleGuides = 0;
+      for (const card of guideCards) {
+        const text = card.textContent.toLowerCase();
+        const match = !q || text.includes(q);
+        card.classList.toggle("is-hidden", !match);
+        if (match) visibleGuides++;
+      }
+      if (emptyGuide) emptyGuide.classList.toggle("is-visible", visibleGuides === 0);
+
+      let visibleFaqs = 0;
+      for (const item of faqItems) {
+        const text = item.textContent.toLowerCase();
+        const match = !q || text.includes(q);
+        item.classList.toggle("is-hidden", !match);
+        if (match) {
+          visibleFaqs++;
+          if (q.length >= 2) item.open = true;
+        }
+      }
+      if (emptyFaq) emptyFaq.classList.toggle("is-visible", visibleFaqs === 0);
+    });
+  }
+
+  // 5. Expand / Collapse All button for Troubleshooting Accordion
+  const toggleAllBtn = document.getElementById("toggle-all-faq");
+  if (toggleAllBtn && faqItems.length) {
+    const syncToggleLabel = () => {
+      const allOpen = faqItems.every(d => d.open);
+      toggleAllBtn.setAttribute("aria-expanded", String(allOpen));
+      toggleAllBtn.textContent = allOpen ? "Свернуть все" : "Раскрыть все";
+    };
+
+    toggleAllBtn.addEventListener("click", () => {
+      const expand = toggleAllBtn.getAttribute("aria-expanded") !== "true";
+      for (const d of faqItems) {
+        if (!d.classList.contains("is-hidden")) d.open = expand;
+      }
+      syncToggleLabel();
+    });
+
+    document.addEventListener("toggle", e => {
+      if (e.target && e.target.matches && e.target.matches("#troubleshooting-accordion > details")) {
+        syncToggleLabel();
+      }
+    }, { capture: true });
+  }
+})();
+

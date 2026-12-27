@@ -1,0 +1,1830 @@
+import Foundation
+import GRDB
+
+public final class DatabaseManager: Sendable {
+    public let dbPool: DatabasePool
+
+    public init(path: String) throws {
+        var config = Configuration()
+        config.foreignKeysEnabled = true
+        config.busyMode = .timeout(5.0)
+        config.prepareDatabase { db in
+            if !db.configuration.readonly {
+                try db.execute(sql: "PRAGMA synchronous = NORMAL")
+            }
+        }
+        self.dbPool = try DatabasePool(path: path, configuration: config)
+        try Self.migrator.migrate(dbPool)
+    }
+
+    public convenience init(url: URL) throws {
+        let dir = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try self.init(path: url.path)
+    }
+
+    private static var migrator: DatabaseMigrator {
+        var migrator = DatabaseMigrator()
+
+        migrator.registerMigration("v1_initial_mono_account") { db in
+            try db.execute(sql: """
+                CREATE TABLE folders (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    parent_id TEXT REFERENCES folders(id) ON DELETE CASCADE,
+                    is_starred INTEGER NOT NULL DEFAULT 0,
+                    deleted_at INTEGER,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    change_seq INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX idx_folders_parent ON folders(parent_id, deleted_at);
+                CREATE INDEX idx_folders_seq ON folders(change_seq);
+
+                CREATE TABLE files (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    mime_type TEXT,
+                    size INTEGER NOT NULL,
+                    chunk_size INTEGER NOT NULL,
+                    sha256 TEXT,
+                    folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
+                    storage_chat_id INTEGER NOT NULL,
+                    is_encrypted INTEGER NOT NULL DEFAULT 0,
+                    encryption_version INTEGER NOT NULL DEFAULT 0,
+                    file_salt_hex TEXT,
+                    is_external INTEGER NOT NULL DEFAULT 0,
+                    is_starred INTEGER NOT NULL DEFAULT 0,
+                    is_current_version INTEGER NOT NULL DEFAULT 1,
+                    version_of TEXT,
+                    version_number INTEGER NOT NULL DEFAULT 1,
+                    deleted_at INTEGER,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    change_seq INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX idx_files_folder ON files(folder_id, deleted_at, is_current_version);
+                CREATE INDEX idx_files_version ON files(version_of, version_number);
+                CREATE INDEX idx_files_seq ON files(change_seq);
+                CREATE INDEX idx_files_updated ON files(updated_at DESC);
+
+                CREATE TABLE chunks (
+                    file_id TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+                    chunk_id TEXT NOT NULL,
+                    chat_id INTEGER NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    td_file_id TEXT,
+                    part_index INTEGER NOT NULL,
+                    plain_size INTEGER NOT NULL,
+                    stored_size INTEGER NOT NULL,
+                    sha256 TEXT,
+                    PRIMARY KEY (file_id, part_index)
+                );
+
+                CREATE TABLE notes (
+                    id TEXT PRIMARY KEY,
+                    chat_id INTEGER NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    title TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE TABLE note_attachments (
+                    note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+                    file_id TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+                    PRIMARY KEY (note_id, file_id)
+                );
+
+                CREATE TABLE mirror_rules (
+                    id TEXT PRIMARY KEY,
+                    local_path TEXT NOT NULL UNIQUE,
+                    remote_folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+                    keep_history INTEGER NOT NULL DEFAULT 1,
+                    ignore_patterns TEXT NOT NULL DEFAULT '.DS_Store,.git,node_modules,*.tmp,*.swp',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    last_sync_at INTEGER
+                );
+
+                CREATE TABLE file_cache (
+                    file_id TEXT PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+                    path_on_disk TEXT NOT NULL,
+                    size_bytes INTEGER NOT NULL,
+                    last_accessed_at INTEGER NOT NULL
+                );
+                CREATE INDEX idx_file_cache_lru ON file_cache(last_accessed_at ASC);
+
+                CREATE TABLE activity_log (
+                    id TEXT PRIMARY KEY,
+                    item_id TEXT NOT NULL,
+                    item_name TEXT NOT NULL,
+                    item_type TEXT NOT NULL,
+                    action_type TEXT NOT NULL,
+                    details TEXT,
+                    timestamp INTEGER NOT NULL
+                );
+                CREATE INDEX idx_activity_item ON activity_log(item_id, timestamp DESC);
+
+                CREATE TABLE sync_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+
+                CREATE TABLE settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+
+                CREATE VIRTUAL TABLE search_fts USING fts5(
+                    entity_id UNINDEXED,
+                    entity_type UNINDEXED,
+                    title,
+                    body,
+                    tokenize = 'unicode61'
+                );
+                """)
+        }
+
+        migrator.registerMigration("v2_ipc_jobs") { db in
+            try db.execute(sql: """
+                CREATE TABLE ipc_jobs (
+                    id TEXT PRIMARY KEY,
+                    request_json TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    progress_done INTEGER NOT NULL DEFAULT 0,
+                    progress_total INTEGER NOT NULL DEFAULT 0,
+                    response_json TEXT,
+                    error_message TEXT,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE INDEX idx_ipc_jobs_status ON ipc_jobs(status, created_at ASC);
+                """)
+        }
+
+        migrator.registerMigration("v3_cleanup_external_chunks") { db in
+            // GRDB disables foreign_keys during migrations and runs foreign_key_check afterward,
+            // so child tables MUST be cleaned explicitly before deleting from `files`.
+            let junkPredicate = """
+                is_external = 1
+                AND (name LIKE 'FOLDED_%' OR name LIKE 'FOLDED-%' OR name LIKE 'commit-%' OR name LIKE 'folded_manifest%')
+                """
+            try db.execute(sql: "DELETE FROM chunks WHERE file_id IN (SELECT id FROM files WHERE \(junkPredicate))")
+            try db.execute(sql: "DELETE FROM file_cache WHERE file_id IN (SELECT id FROM files WHERE \(junkPredicate))")
+            try db.execute(sql: "DELETE FROM note_attachments WHERE file_id IN (SELECT id FROM files WHERE \(junkPredicate))")
+            try db.execute(sql: "DELETE FROM search_fts WHERE entity_id IN (SELECT id FROM files WHERE \(junkPredicate))")
+            try db.execute(sql: "DELETE FROM files WHERE \(junkPredicate)")
+        }
+
+        migrator.registerMigration("v4_notes_pinned") { db in
+            try db.execute(sql: "ALTER TABLE notes ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0")
+        }
+
+        migrator.registerMigration("v5_mirror_two_way") { db in
+            try db.execute(sql: "ALTER TABLE mirror_rules ADD COLUMN sync_mode TEXT NOT NULL DEFAULT 'twoWay'")
+            try db.execute(sql: """
+                CREATE TABLE mirror_file_state (
+                    rule_id TEXT NOT NULL REFERENCES mirror_rules(id) ON DELETE CASCADE,
+                    rel_path TEXT NOT NULL,
+                    last_sha256 TEXT,
+                    last_file_id TEXT,
+                    last_synced_at INTEGER NOT NULL,
+                    PRIMARY KEY (rule_id, rel_path)
+                );
+                CREATE INDEX idx_mirror_file_state_rule ON mirror_file_state(rule_id);
+                """)
+        }
+
+        return migrator
+    }
+
+    // MARK: - Change Sequence (for FileProvider SyncAnchor)
+
+    private static func allocateChangeSeq(_ db: Database) throws -> Int64 {
+        let current = try Int64.fetchOne(
+            db,
+            sql: "SELECT CAST(value AS INTEGER) FROM sync_state WHERE key = 'change_seq'"
+        ) ?? 0
+        let next = current + 1
+        try db.execute(
+            sql: "INSERT INTO sync_state (key, value) VALUES ('change_seq', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            arguments: [String(next)]
+        )
+        return next
+    }
+
+    public func currentChangeSequence() throws -> Int64 {
+        try dbPool.read { db in
+            try Int64.fetchOne(
+                db,
+                sql: "SELECT CAST(value AS INTEGER) FROM sync_state WHERE key = 'change_seq'"
+            ) ?? 0
+        }
+    }
+
+    // MARK: - Folders
+
+    @discardableResult
+    public func saveFolder(_ folder: FolderRecord) throws -> FolderRecord {
+        try dbPool.write { db in
+            var record = folder
+            record.updatedAt = Int64(Date().timeIntervalSince1970)
+            record.changeSeq = try Self.allocateChangeSeq(db)
+            try record.save(db)
+            try Self.upsertFTS(db, entityID: record.id, entityType: "folder", title: record.name, body: "")
+            return record
+        }
+    }
+
+    public func fetchFolder(id: String) throws -> FolderRecord? {
+        try dbPool.read { db in
+            try FolderRecord.fetchOne(db, key: id)
+        }
+    }
+
+    public func listFolders(parentID: String?, includeDeleted: Bool = false) throws -> [FolderRecord] {
+        try dbPool.read { db in
+            if let parentID {
+                let sql = includeDeleted
+                    ? "SELECT * FROM folders WHERE parent_id = ? ORDER BY name COLLATE NOCASE ASC"
+                    : "SELECT * FROM folders WHERE parent_id = ? AND deleted_at IS NULL ORDER BY name COLLATE NOCASE ASC"
+                return try FolderRecord.fetchAll(db, sql: sql, arguments: [parentID])
+            } else {
+                let sql = includeDeleted
+                    ? "SELECT * FROM folders WHERE parent_id IS NULL ORDER BY name COLLATE NOCASE ASC"
+                    : "SELECT * FROM folders WHERE parent_id IS NULL AND deleted_at IS NULL ORDER BY name COLLATE NOCASE ASC"
+                return try FolderRecord.fetchAll(db, sql: sql)
+            }
+        }
+    }
+
+    public func listAllActiveFolders() throws -> [FolderRecord] {
+        try dbPool.read { db in
+            try FolderRecord.fetchAll(
+                db,
+                sql: "SELECT * FROM folders WHERE deleted_at IS NULL ORDER BY name COLLATE NOCASE ASC"
+            )
+        }
+    }
+
+    public func folderPath(for folderID: String) throws -> [FolderRecord] {
+        try dbPool.read { db in
+            var chain: [FolderRecord] = []
+            var currentID: String? = folderID
+            var visited = Set<String>()
+            while let id = currentID, !visited.contains(id) {
+                visited.insert(id)
+                guard let folder = try FolderRecord.fetchOne(db, key: id) else { break }
+                chain.append(folder)
+                currentID = folder.parentID
+            }
+            return chain.reversed()
+        }
+    }
+
+    public func renameFolder(id: String, newName: String) throws -> FolderRecord? {
+        try dbPool.write { db in
+            guard var folder = try FolderRecord.fetchOne(db, key: id) else { return nil }
+            let oldName = folder.name
+            folder.name = newName
+            folder.updatedAt = Int64(Date().timeIntervalSince1970)
+            folder.changeSeq = try Self.allocateChangeSeq(db)
+            try folder.update(db)
+            try Self.upsertFTS(db, entityID: folder.id, entityType: "folder", title: newName, body: "")
+            try Self.logActivity(db, itemID: id, itemName: newName, itemType: "FOLDER", actionType: "RENAME", details: "\(oldName) -> \(newName)")
+            return folder
+        }
+    }
+
+    public func moveFolder(id: String, newParentID: String?) throws -> FolderRecord? {
+        try dbPool.write { db in
+            guard var folder = try FolderRecord.fetchOne(db, key: id) else { return nil }
+            // Prevent cycles: a folder cannot be moved into itself or any of its descendants
+            if let newParentID {
+                var cursor: String? = newParentID
+                var visited = Set<String>()
+                while let cid = cursor, !visited.contains(cid) {
+                    if cid == id { return nil }
+                    visited.insert(cid)
+                    cursor = try FolderRecord.fetchOne(db, key: cid)?.parentID
+                }
+            }
+            folder.parentID = newParentID
+            folder.updatedAt = Int64(Date().timeIntervalSince1970)
+            folder.changeSeq = try Self.allocateChangeSeq(db)
+            try folder.update(db)
+            try Self.logActivity(db, itemID: id, itemName: folder.name, itemType: "FOLDER", actionType: "MOVE", details: newParentID ?? "root")
+            return folder
+        }
+    }
+
+    public func toggleFolderStarred(id: String) throws -> Bool {
+        try dbPool.write { db in
+            guard var folder = try FolderRecord.fetchOne(db, key: id) else { return false }
+            folder.isStarred.toggle()
+            folder.updatedAt = Int64(Date().timeIntervalSince1970)
+            folder.changeSeq = try Self.allocateChangeSeq(db)
+            try folder.update(db)
+            return folder.isStarred
+        }
+    }
+
+    /// Recursively soft-deletes a folder, all descendant subfolders, and all files inside them,
+    /// removing them from FTS5 search so trashed children never leak into Recents/Media/Search.
+    public func softDeleteFolder(id: String) throws {
+        try dbPool.write { db in
+            let now = Int64(Date().timeIntervalSince1970)
+            let seq = try Self.allocateChangeSeq(db)
+
+            let folderIDs = try String.fetchAll(
+                db,
+                sql: """
+                    WITH RECURSIVE sub(id) AS (
+                        SELECT ?
+                        UNION ALL
+                        SELECT f.id FROM folders f JOIN sub s ON f.parent_id = s.id
+                    )
+                    SELECT id FROM sub
+                    """,
+                arguments: [id]
+            )
+            guard !folderIDs.isEmpty else { return }
+
+            for fid in folderIDs {
+                try db.execute(
+                    sql: "UPDATE folders SET deleted_at = ?, updated_at = ?, change_seq = ? WHERE id = ? AND deleted_at IS NULL",
+                    arguments: [now, now, seq, fid]
+                )
+                try Self.removeFTS(db, entityID: fid, entityType: "folder")
+
+                let childFileIDs = try String.fetchAll(
+                    db,
+                    sql: "SELECT id FROM files WHERE folder_id = ? AND deleted_at IS NULL",
+                    arguments: [fid]
+                )
+                for fileID in childFileIDs {
+                    try db.execute(
+                        sql: "UPDATE files SET deleted_at = ?, updated_at = ?, change_seq = ? WHERE id = ?",
+                        arguments: [now, now, seq, fileID]
+                    )
+                    try Self.removeFTS(db, entityID: fileID, entityType: "file")
+                }
+            }
+        }
+    }
+
+    /// Recursively restores a trashed folder, all descendant subfolders, and all files inside them.
+    /// If the folder's original parent was deleted, promotes it cleanly to root.
+    public func restoreFolder(id: String) throws {
+        try dbPool.write { db in
+            guard let rootFolder = try FolderRecord.fetchOne(db, key: id) else { return }
+            let now = Int64(Date().timeIntervalSince1970)
+            let seq = try Self.allocateChangeSeq(db)
+
+            // If parent no longer exists or is still trashed, restore this folder to root
+            if let parentID = rootFolder.parentID {
+                let parent = try FolderRecord.fetchOne(db, key: parentID)
+                if parent == nil || parent?.deletedAt != nil {
+                    try db.execute(
+                        sql: "UPDATE folders SET parent_id = NULL WHERE id = ?",
+                        arguments: [id]
+                    )
+                }
+            }
+
+            let folderIDs = try String.fetchAll(
+                db,
+                sql: """
+                    WITH RECURSIVE sub(id) AS (
+                        SELECT ?
+                        UNION ALL
+                        SELECT f.id FROM folders f JOIN sub s ON f.parent_id = s.id
+                    )
+                    SELECT id FROM sub
+                    """,
+                arguments: [id]
+            )
+
+            for fid in folderIDs {
+                try db.execute(
+                    sql: "UPDATE folders SET deleted_at = NULL, updated_at = ?, change_seq = ? WHERE id = ?",
+                    arguments: [now, seq, fid]
+                )
+                if let f = try FolderRecord.fetchOne(db, key: fid) {
+                    try Self.upsertFTS(db, entityID: f.id, entityType: "folder", title: f.name, body: "")
+                }
+
+                let childFiles = try FileRecord.fetchAll(
+                    db,
+                    sql: "SELECT * FROM files WHERE folder_id = ?",
+                    arguments: [fid]
+                )
+                for cf in childFiles {
+                    try db.execute(
+                        sql: "UPDATE files SET deleted_at = NULL, updated_at = ?, change_seq = ? WHERE id = ?",
+                        arguments: [now, seq, cf.id]
+                    )
+                    if cf.isCurrentVersion {
+                        try Self.upsertFTS(db, entityID: cf.id, entityType: "file", title: cf.name, body: "")
+                    }
+                }
+            }
+        }
+    }
+
+    /// Recursively permanently deletes a folder, its descendant subfolders, and all files/versions inside them.
+    /// Returns the deleted file IDs (for local cache eviction) and unreferenced Telegram chunks (for remote cleanup).
+    @discardableResult
+    public func permanentlyDeleteFolder(id: String) throws -> (deletedFileIDs: [String], unreferencedChunks: [ChunkRecord]) {
+        try dbPool.write { db in
+            let folderIDs = try String.fetchAll(
+                db,
+                sql: """
+                    WITH RECURSIVE sub(id) AS (
+                        SELECT ?
+                        UNION ALL
+                        SELECT f.id FROM folders f JOIN sub s ON f.parent_id = s.id
+                    )
+                    SELECT id FROM sub
+                    """,
+                arguments: [id]
+            )
+
+            var deletedFileIDs: [String] = []
+            var candidateChunks: [ChunkRecord] = []
+
+            for fid in folderIDs {
+                let filesInFolder = try FileRecord.fetchAll(
+                    db,
+                    sql: "SELECT * FROM files WHERE folder_id = ?",
+                    arguments: [fid]
+                )
+                for file in filesInFolder {
+                    let rootID = file.versionOf ?? file.id
+                    let verIDs = try String.fetchAll(
+                        db,
+                        sql: "SELECT id FROM files WHERE id = ? OR version_of = ?",
+                        arguments: [rootID, rootID]
+                    )
+                    for vid in verIDs {
+                        let chunks = try ChunkRecord.fetchAll(db, sql: "SELECT * FROM chunks WHERE file_id = ?", arguments: [vid])
+                        candidateChunks.append(contentsOf: chunks)
+                        try Self.removeFTS(db, entityID: vid, entityType: "file")
+                        deletedFileIDs.append(vid)
+                    }
+                    try db.execute(
+                        sql: "DELETE FROM files WHERE id = ? OR version_of = ?",
+                        arguments: [rootID, rootID]
+                    )
+                }
+                try Self.removeFTS(db, entityID: fid, entityType: "folder")
+            }
+
+            try db.execute(sql: "DELETE FROM folders WHERE id = ?", arguments: [id])
+
+            // Only return Telegram chunks no longer referenced by any remaining duplicated file
+            var unreferenced: [ChunkRecord] = []
+            var seenMsgKeys = Set<String>()
+            for chunk in candidateChunks {
+                let key = "\(chunk.chatID):\(chunk.messageID)"
+                guard !seenMsgKeys.contains(key) else { continue }
+                seenMsgKeys.insert(key)
+                let remaining = try Int.fetchOne(
+                    db,
+                    sql: "SELECT COUNT(*) FROM chunks WHERE chat_id = ? AND message_id = ?",
+                    arguments: [chunk.chatID, chunk.messageID]
+                ) ?? 0
+                if remaining == 0 {
+                    unreferenced.append(chunk)
+                }
+            }
+            return (deletedFileIDs, unreferenced)
+        }
+    }
+
+    // MARK: - Files & Chunks
+
+    @discardableResult
+    public func saveFile(_ file: FileRecord, chunks: [ChunkRecord], ocrText: String? = nil) throws -> FileRecord {
+        try dbPool.write { db in
+            var record = file
+            record.updatedAt = Int64(Date().timeIntervalSince1970)
+            record.changeSeq = try Self.allocateChangeSeq(db)
+            try record.save(db)
+
+            try db.execute(sql: "DELETE FROM chunks WHERE file_id = ?", arguments: [record.id])
+            for chunk in chunks {
+                try chunk.insert(db)
+            }
+
+            if record.isCurrentVersion && record.deletedAt == nil {
+                try Self.upsertFTS(db, entityID: record.id, entityType: "file", title: record.name, body: ocrText ?? "")
+            }
+
+            try Self.logActivity(db, itemID: record.id, itemName: record.name, itemType: "FILE", actionType: "UPLOAD", details: "v\(record.versionNumber), \(record.size) bytes")
+            return record
+        }
+    }
+
+    /// Creates a new version of an existing file (marking previous current version as historical).
+    @discardableResult
+    public func saveNewFileVersion(existingFileID: String, newFile: FileRecord, chunks: [ChunkRecord]) throws -> FileRecord {
+        try dbPool.write { db in
+            guard let existing = try FileRecord.fetchOne(db, key: existingFileID) else {
+                var record = newFile
+                record.updatedAt = Int64(Date().timeIntervalSince1970)
+                record.changeSeq = try Self.allocateChangeSeq(db)
+                try record.save(db)
+                for chunk in chunks { try chunk.insert(db) }
+                try Self.upsertFTS(db, entityID: record.id, entityType: "file", title: record.name, body: "")
+                return record
+            }
+
+            let rootVersionID = existing.versionOf ?? existing.id
+            let maxVer = try Int.fetchOne(
+                db,
+                sql: "SELECT COALESCE(MAX(version_number), 1) FROM files WHERE id = ? OR version_of = ?",
+                arguments: [rootVersionID, rootVersionID]
+            ) ?? existing.versionNumber
+
+            let now = Int64(Date().timeIntervalSince1970)
+            let seq = try Self.allocateChangeSeq(db)
+
+            try db.execute(
+                sql: "UPDATE files SET is_current_version = 0, updated_at = ?, change_seq = ? WHERE id = ? OR version_of = ?",
+                arguments: [now, seq, rootVersionID, rootVersionID]
+            )
+            try Self.removeFTS(db, entityID: existing.id, entityType: "file")
+
+            var updated = newFile
+            updated.versionOf = rootVersionID
+            updated.versionNumber = maxVer + 1
+            updated.isCurrentVersion = true
+            updated.updatedAt = now
+            updated.changeSeq = try Self.allocateChangeSeq(db)
+            try updated.save(db)
+
+            for chunk in chunks {
+                try chunk.insert(db)
+            }
+
+            try Self.upsertFTS(db, entityID: updated.id, entityType: "file", title: updated.name, body: "")
+            try Self.logActivity(db, itemID: updated.id, itemName: updated.name, itemType: "FILE", actionType: "VERSION", details: "v\(updated.versionNumber)")
+            return updated
+        }
+    }
+
+    public func fetchFile(id: String) throws -> FileRecord? {
+        try dbPool.read { db in
+            try FileRecord.fetchOne(db, key: id)
+        }
+    }
+
+    public func fetchChunks(fileID: String) throws -> [ChunkRecord] {
+        try dbPool.read { db in
+            try ChunkRecord.fetchAll(
+                db,
+                sql: "SELECT * FROM chunks WHERE file_id = ? ORDER BY part_index ASC",
+                arguments: [fileID]
+            )
+        }
+    }
+
+    public func findCurrentFile(name: String, folderID: String?) throws -> FileRecord? {
+        try dbPool.read { db in
+            if let folderID {
+                return try FileRecord.fetchOne(
+                    db,
+                    sql: "SELECT * FROM files WHERE name = ? AND folder_id = ? AND is_current_version = 1 AND deleted_at IS NULL LIMIT 1",
+                    arguments: [name, folderID]
+                )
+            } else {
+                return try FileRecord.fetchOne(
+                    db,
+                    sql: "SELECT * FROM files WHERE name = ? AND folder_id IS NULL AND is_current_version = 1 AND deleted_at IS NULL LIMIT 1",
+                    arguments: [name]
+                )
+            }
+        }
+    }
+
+    public func listFiles(folderID: String?) throws -> [FileRecord] {
+        try dbPool.read { db in
+            if let folderID {
+                return try FileRecord.fetchAll(
+                    db,
+                    sql: "SELECT * FROM files WHERE folder_id = ? AND is_current_version = 1 AND deleted_at IS NULL ORDER BY name COLLATE NOCASE ASC",
+                    arguments: [folderID]
+                )
+            } else {
+                return try FileRecord.fetchAll(
+                    db,
+                    sql: "SELECT * FROM files WHERE folder_id IS NULL AND is_current_version = 1 AND deleted_at IS NULL ORDER BY name COLLATE NOCASE ASC"
+                )
+            }
+        }
+    }
+
+    public func listFiles(category: FileCategory, limit: Int = 200) throws -> [FileRecord] {
+        try dbPool.read { db in
+            switch category {
+            case .all:
+                return try FileRecord.fetchAll(
+                    db,
+                    sql: "SELECT * FROM files WHERE is_current_version = 1 AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT ?",
+                    arguments: [limit]
+                )
+            case .recent:
+                return try FileRecord.fetchAll(
+                    db,
+                    sql: "SELECT * FROM files WHERE is_current_version = 1 AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT ?",
+                    arguments: [min(limit, 50)]
+                )
+            case .media:
+                return try FileRecord.fetchAll(
+                    db,
+                    sql: """
+                        SELECT * FROM files
+                        WHERE is_current_version = 1 AND deleted_at IS NULL
+                          AND (mime_type LIKE 'image/%' OR mime_type LIKE 'video/%' OR mime_type LIKE 'audio/%')
+                        ORDER BY updated_at DESC LIMIT ?
+                        """,
+                    arguments: [limit]
+                )
+            case .documents:
+                return try FileRecord.fetchAll(
+                    db,
+                    sql: """
+                        SELECT * FROM files
+                        WHERE is_current_version = 1 AND deleted_at IS NULL
+                          AND (mime_type LIKE 'application/pdf%' OR mime_type LIKE 'text/%'
+                               OR mime_type LIKE 'application/vnd.%' OR mime_type LIKE 'application/msword%')
+                        ORDER BY updated_at DESC LIMIT ?
+                        """,
+                    arguments: [limit]
+                )
+            case .starred:
+                return try FileRecord.fetchAll(
+                    db,
+                    sql: "SELECT * FROM files WHERE is_current_version = 1 AND deleted_at IS NULL AND is_starred = 1 ORDER BY updated_at DESC LIMIT ?",
+                    arguments: [limit]
+                )
+            case .trash:
+                return try FileRecord.fetchAll(
+                    db,
+                    sql: "SELECT * FROM files WHERE is_current_version = 1 AND deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT ?",
+                    arguments: [limit]
+                )
+            }
+        }
+    }
+
+    public func listTrashedFolders() throws -> [FolderRecord] {
+        try dbPool.read { db in
+            try FolderRecord.fetchAll(
+                db,
+                sql: "SELECT * FROM folders WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC"
+            )
+        }
+    }
+
+    public func getFileVersions(fileID: String) throws -> [FileRecord] {
+        try dbPool.read { db in
+            guard let target = try FileRecord.fetchOne(db, key: fileID) else { return [] }
+            let rootID = target.versionOf ?? target.id
+            return try FileRecord.fetchAll(
+                db,
+                sql: "SELECT * FROM files WHERE id = ? OR version_of = ? ORDER BY version_number DESC",
+                arguments: [rootID, rootID]
+            )
+        }
+    }
+
+    public func restoreFileVersion(versionID: String) throws -> FileRecord? {
+        try dbPool.write { db in
+            guard var target = try FileRecord.fetchOne(db, key: versionID) else { return nil }
+            let rootID = target.versionOf ?? target.id
+            let allVersionIDs = try String.fetchAll(
+                db,
+                sql: "SELECT id FROM files WHERE id = ? OR version_of = ?",
+                arguments: [rootID, rootID]
+            )
+            let now = Int64(Date().timeIntervalSince1970)
+            let seq1 = try Self.allocateChangeSeq(db)
+            try db.execute(
+                sql: "UPDATE files SET is_current_version = 0, updated_at = ?, change_seq = ? WHERE id = ? OR version_of = ?",
+                arguments: [now, seq1, rootID, rootID]
+            )
+            for vid in allVersionIDs where vid != target.id {
+                try Self.removeFTS(db, entityID: vid, entityType: "file")
+            }
+            target.isCurrentVersion = true
+            target.deletedAt = nil
+            target.updatedAt = now
+            target.changeSeq = try Self.allocateChangeSeq(db)
+            try target.update(db)
+            try Self.upsertFTS(db, entityID: target.id, entityType: "file", title: target.name, body: "")
+            try Self.logActivity(db, itemID: target.id, itemName: target.name, itemType: "FILE", actionType: "RESTORE_VERSION", details: "v\(target.versionNumber)")
+            return target
+        }
+    }
+
+    public func renameFile(id: String, newName: String) throws -> FileRecord? {
+        try dbPool.write { db in
+            guard var file = try FileRecord.fetchOne(db, key: id) else { return nil }
+            let oldName = file.name
+            file.name = newName
+            file.mimeType = FileRecord.inferMimeType(from: newName)
+            file.updatedAt = Int64(Date().timeIntervalSince1970)
+            file.changeSeq = try Self.allocateChangeSeq(db)
+            try file.update(db)
+            let existingBody = try String.fetchOne(
+                db,
+                sql: "SELECT body FROM search_fts WHERE entity_id = ? AND entity_type = 'file'",
+                arguments: [id]
+            ) ?? ""
+            try Self.upsertFTS(db, entityID: id, entityType: "file", title: newName, body: existingBody)
+            try Self.logActivity(db, itemID: id, itemName: newName, itemType: "FILE", actionType: "RENAME", details: "\(oldName) -> \(newName)")
+            return file
+        }
+    }
+
+    public func moveFile(id: String, newFolderID: String?) throws -> FileRecord? {
+        try dbPool.write { db in
+            guard var file = try FileRecord.fetchOne(db, key: id) else { return nil }
+            file.folderID = newFolderID
+            file.updatedAt = Int64(Date().timeIntervalSince1970)
+            file.changeSeq = try Self.allocateChangeSeq(db)
+            try file.update(db)
+            try Self.logActivity(db, itemID: id, itemName: file.name, itemType: "FILE", actionType: "MOVE", details: newFolderID ?? "root")
+            return file
+        }
+    }
+
+    public func toggleFileStarred(id: String) throws -> Bool {
+        try dbPool.write { db in
+            guard var file = try FileRecord.fetchOne(db, key: id) else { return false }
+            file.isStarred.toggle()
+            file.updatedAt = Int64(Date().timeIntervalSince1970)
+            file.changeSeq = try Self.allocateChangeSeq(db)
+            try file.update(db)
+            return file.isStarred
+        }
+    }
+
+    public func softDeleteFile(id: String) throws {
+        try dbPool.write { db in
+            let now = Int64(Date().timeIntervalSince1970)
+            let seq = try Self.allocateChangeSeq(db)
+            try db.execute(
+                sql: "UPDATE files SET deleted_at = ?, updated_at = ?, change_seq = ? WHERE id = ?",
+                arguments: [now, now, seq, id]
+            )
+            try Self.removeFTS(db, entityID: id, entityType: "file")
+        }
+    }
+
+    public func restoreDeletedFile(id: String) throws {
+        try dbPool.write { db in
+            guard var file = try FileRecord.fetchOne(db, key: id) else { return }
+            // If parent folder no longer exists or is still in Trash, promote file cleanly to root
+            if let folderID = file.folderID {
+                let parent = try FolderRecord.fetchOne(db, key: folderID)
+                if parent == nil || parent?.deletedAt != nil {
+                    file.folderID = nil
+                }
+            }
+            file.deletedAt = nil
+            file.updatedAt = Int64(Date().timeIntervalSince1970)
+            file.changeSeq = try Self.allocateChangeSeq(db)
+            try file.update(db)
+            if file.isCurrentVersion {
+                try Self.upsertFTS(db, entityID: file.id, entityType: "file", title: file.name, body: "")
+            }
+        }
+    }
+
+    public func permanentlyDeleteFileWithVersions(id: String) throws -> [ChunkRecord] {
+        try dbPool.write { db in
+            guard let target = try FileRecord.fetchOne(db, key: id) else { return [] }
+            let rootID = target.versionOf ?? target.id
+            let fileIDs = try String.fetchAll(
+                db,
+                sql: "SELECT id FROM files WHERE id = ? OR version_of = ?",
+                arguments: [rootID, rootID]
+            )
+            var allChunks: [ChunkRecord] = []
+            for fid in fileIDs {
+                let chunks = try ChunkRecord.fetchAll(db, sql: "SELECT * FROM chunks WHERE file_id = ?", arguments: [fid])
+                allChunks.append(contentsOf: chunks)
+                try Self.removeFTS(db, entityID: fid, entityType: "file")
+            }
+            try db.execute(
+                sql: "DELETE FROM files WHERE id = ? OR version_of = ?",
+                arguments: [rootID, rootID]
+            )
+            // Only return Telegram chunks that are no longer referenced by any duplicated/remaining file
+            var unreferenced: [ChunkRecord] = []
+            for chunk in allChunks {
+                let remaining = try Int.fetchOne(
+                    db,
+                    sql: "SELECT COUNT(*) FROM chunks WHERE chat_id = ? AND message_id = ?",
+                    arguments: [chunk.chatID, chunk.messageID]
+                ) ?? 0
+                if remaining == 0 {
+                    unreferenced.append(chunk)
+                }
+            }
+            return unreferenced
+        }
+    }
+
+    public func duplicateFile(id: String, intoFolderID targetFolderID: String?) throws -> FileRecord? {
+        try dbPool.write { db in
+            guard let source = try FileRecord.fetchOne(db, key: id) else { return nil }
+            let sourceChunks = try ChunkRecord.fetchAll(
+                db,
+                sql: "SELECT * FROM chunks WHERE file_id = ? ORDER BY part_index ASC",
+                arguments: [id]
+            )
+            let uniqueName = try Self.makeUniqueFileName(baseName: source.name, inFolderID: targetFolderID, db: db)
+            let now = Int64(Date().timeIntervalSince1970)
+            let newFileID = UUID().uuidString
+            let copy = FileRecord(
+                id: newFileID,
+                name: uniqueName,
+                mimeType: source.mimeType,
+                size: source.size,
+                chunkSize: source.chunkSize,
+                sha256: source.sha256,
+                folderID: targetFolderID,
+                storageChatID: source.storageChatID,
+                isEncrypted: source.isEncrypted,
+                encryptionVersion: source.encryptionVersion,
+                fileSaltHex: source.fileSaltHex,
+                isExternal: source.isExternal,
+                isStarred: false,
+                isCurrentVersion: true,
+                versionOf: nil,
+                versionNumber: 1,
+                deletedAt: nil,
+                createdAt: now,
+                updatedAt: now,
+                changeSeq: try Self.allocateChangeSeq(db)
+            )
+            try copy.insert(db)
+            for chunk in sourceChunks {
+                let clonedChunk = ChunkRecord(
+                    fileID: newFileID,
+                    chunkID: UUID().uuidString,
+                    chatID: chunk.chatID,
+                    messageID: chunk.messageID,
+                    tdFileID: chunk.tdFileID,
+                    partIndex: chunk.partIndex,
+                    plainSize: chunk.plainSize,
+                    storedSize: chunk.storedSize,
+                    sha256: chunk.sha256
+                )
+                try clonedChunk.insert(db)
+            }
+            try Self.upsertFTS(db, entityID: copy.id, entityType: "file", title: copy.name, body: "")
+            try Self.logActivity(db, itemID: copy.id, itemName: copy.name, itemType: "FILE", actionType: "DUPLICATE", details: source.name)
+            return copy
+        }
+    }
+
+    public func duplicateFolder(id: String, intoParentID targetParentID: String?) throws -> FolderRecord? {
+        try dbPool.write { db in
+            guard let source = try FolderRecord.fetchOne(db, key: id) else { return nil }
+            // Prevent pasting a folder inside itself or its own descendant
+            if let targetParentID {
+                var cursor: String? = targetParentID
+                while let cid = cursor {
+                    if cid == id { return nil }
+                    cursor = try FolderRecord.fetchOne(db, key: cid)?.parentID
+                }
+            }
+            return try Self.cloneFolderRecursive(source: source, targetParentID: targetParentID, db: db)
+        }
+    }
+
+    private static func cloneFolderRecursive(source: FolderRecord, targetParentID: String?, db: Database) throws -> FolderRecord {
+        let uniqueName = try makeUniqueFolderName(baseName: source.name, inParentID: targetParentID, db: db)
+        let now = Int64(Date().timeIntervalSince1970)
+        let copy = FolderRecord(
+            id: UUID().uuidString,
+            name: uniqueName,
+            parentID: targetParentID,
+            isStarred: false,
+            deletedAt: nil,
+            createdAt: now,
+            updatedAt: now,
+            changeSeq: try allocateChangeSeq(db)
+        )
+        try copy.insert(db)
+        try upsertFTS(db, entityID: copy.id, entityType: "folder", title: copy.name, body: "")
+
+        // Clone child files
+        let childFiles = try FileRecord.fetchAll(
+            db,
+            sql: "SELECT * FROM files WHERE folder_id = ? AND is_current_version = 1 AND deleted_at IS NULL",
+            arguments: [source.id]
+        )
+        for child in childFiles {
+            let chunks = try ChunkRecord.fetchAll(
+                db,
+                sql: "SELECT * FROM chunks WHERE file_id = ? ORDER BY part_index ASC",
+                arguments: [child.id]
+            )
+            let newFileID = UUID().uuidString
+            let clonedFile = FileRecord(
+                id: newFileID,
+                name: child.name,
+                mimeType: child.mimeType,
+                size: child.size,
+                chunkSize: child.chunkSize,
+                sha256: child.sha256,
+                folderID: copy.id,
+                storageChatID: child.storageChatID,
+                isEncrypted: child.isEncrypted,
+                encryptionVersion: child.encryptionVersion,
+                fileSaltHex: child.fileSaltHex,
+                isExternal: child.isExternal,
+                isStarred: false,
+                isCurrentVersion: true,
+                versionOf: nil,
+                versionNumber: 1,
+                deletedAt: nil,
+                createdAt: now,
+                updatedAt: now,
+                changeSeq: try allocateChangeSeq(db)
+            )
+            try clonedFile.insert(db)
+            for chunk in chunks {
+                let clonedChunk = ChunkRecord(
+                    fileID: newFileID,
+                    chunkID: UUID().uuidString,
+                    chatID: chunk.chatID,
+                    messageID: chunk.messageID,
+                    tdFileID: chunk.tdFileID,
+                    partIndex: chunk.partIndex,
+                    plainSize: chunk.plainSize,
+                    storedSize: chunk.storedSize,
+                    sha256: chunk.sha256
+                )
+                try clonedChunk.insert(db)
+            }
+            try upsertFTS(db, entityID: clonedFile.id, entityType: "file", title: clonedFile.name, body: "")
+        }
+
+        // Clone child folders
+        let childFolders = try FolderRecord.fetchAll(
+            db,
+            sql: "SELECT * FROM folders WHERE parent_id = ? AND deleted_at IS NULL",
+            arguments: [source.id]
+        )
+        for sub in childFolders {
+            _ = try cloneFolderRecursive(source: sub, targetParentID: copy.id, db: db)
+        }
+        return copy
+    }
+
+    private static func makeUniqueFileName(baseName: String, inFolderID folderID: String?, db: Database) throws -> String {
+        let existingNames: Set<String>
+        if let folderID {
+            existingNames = Set(try String.fetchAll(
+                db,
+                sql: "SELECT name FROM files WHERE folder_id = ? AND is_current_version = 1 AND deleted_at IS NULL",
+                arguments: [folderID]
+            ))
+        } else {
+            existingNames = Set(try String.fetchAll(
+                db,
+                sql: "SELECT name FROM files WHERE folder_id IS NULL AND is_current_version = 1 AND deleted_at IS NULL"
+            ))
+        }
+        if !existingNames.contains(baseName) { return baseName }
+        let ns = baseName as NSString
+        let stem = ns.deletingPathExtension
+        let ext = ns.pathExtension
+        let suffix: (Int) -> String = { idx in
+            let tag = idx == 1 ? " (копия)" : " (копия \(idx))"
+            return ext.isEmpty ? "\(stem)\(tag)" : "\(stem)\(tag).\(ext)"
+        }
+        var n = 1
+        while existingNames.contains(suffix(n)) { n += 1 }
+        return suffix(n)
+    }
+
+    private static func makeUniqueFolderName(baseName: String, inParentID parentID: String?, db: Database) throws -> String {
+        let existingNames: Set<String>
+        if let parentID {
+            existingNames = Set(try String.fetchAll(
+                db,
+                sql: "SELECT name FROM folders WHERE parent_id = ? AND deleted_at IS NULL",
+                arguments: [parentID]
+            ))
+        } else {
+            existingNames = Set(try String.fetchAll(
+                db,
+                sql: "SELECT name FROM folders WHERE parent_id IS NULL AND deleted_at IS NULL"
+            ))
+        }
+        if !existingNames.contains(baseName) { return baseName }
+        var n = 1
+        while true {
+            let candidate = n == 1 ? "\(baseName) (копия)" : "\(baseName) (копия \(n))"
+            if !existingNames.contains(candidate) { return candidate }
+            n += 1
+        }
+    }
+
+    public struct FolderStats: Sendable, Equatable {
+        public let fileCount: Int
+        public let folderCount: Int
+        public let totalBytes: Int64
+    }
+
+    public func fetchFolderStats(folderID: String) throws -> FolderStats {
+        try dbPool.read { db in
+            // Recursive CTE to count nested items and total bytes
+            let fileRow = try Row.fetchOne(
+                db,
+                sql: """
+                    WITH RECURSIVE sub(id) AS (
+                        SELECT ?
+                        UNION ALL
+                        SELECT f.id FROM folders f JOIN sub s ON f.parent_id = s.id WHERE f.deleted_at IS NULL
+                    )
+                    SELECT COUNT(*) AS cnt, COALESCE(SUM(size), 0) AS bytes
+                    FROM files
+                    WHERE folder_id IN (SELECT id FROM sub)
+                      AND is_current_version = 1
+                      AND deleted_at IS NULL
+                    """,
+                arguments: [folderID]
+            )
+            let subFolderCount = try Int.fetchOne(
+                db,
+                sql: """
+                    WITH RECURSIVE sub(id) AS (
+                        SELECT id FROM folders WHERE parent_id = ? AND deleted_at IS NULL
+                        UNION ALL
+                        SELECT f.id FROM folders f JOIN sub s ON f.parent_id = s.id WHERE f.deleted_at IS NULL
+                    )
+                    SELECT COUNT(*) FROM sub
+                    """,
+                arguments: [folderID]
+            ) ?? 0
+            return FolderStats(
+                fileCount: fileRow?["cnt"] ?? 0,
+                folderCount: subFolderCount,
+                totalBytes: fileRow?["bytes"] ?? 0
+            )
+        }
+    }
+
+    // MARK: - Incremental Changes (FileProvider SyncAnchor)
+
+    public struct ChangeBatch: Sendable {
+        public let folders: [FolderRecord]
+        public let files: [FileRecord]
+        public let latestSeq: Int64
+    }
+
+    public func fetchChanges(since seq: Int64) throws -> ChangeBatch {
+        try dbPool.read { db in
+            let folders = try FolderRecord.fetchAll(
+                db,
+                sql: "SELECT * FROM folders WHERE change_seq > ? ORDER BY change_seq ASC",
+                arguments: [seq]
+            )
+            let files = try FileRecord.fetchAll(
+                db,
+                sql: "SELECT * FROM files WHERE change_seq > ? AND is_current_version = 1 ORDER BY change_seq ASC",
+                arguments: [seq]
+            )
+            let latest = try Int64.fetchOne(
+                db,
+                sql: "SELECT CAST(value AS INTEGER) FROM sync_state WHERE key = 'change_seq'"
+            ) ?? seq
+            return ChangeBatch(folders: folders, files: files, latestSeq: latest)
+        }
+    }
+
+    // MARK: - FTS5 Search & OCR Indexing
+
+    public func updateFileOCRText(fileID: String, text: String) throws {
+        try dbPool.write { db in
+            guard let file = try FileRecord.fetchOne(db, key: fileID),
+                  file.deletedAt == nil,
+                  file.isCurrentVersion else { return }
+            try Self.upsertFTS(db, entityID: file.id, entityType: "file", title: file.name, body: text)
+        }
+    }
+
+    public func search(query: String, limit: Int = 50) throws -> [SearchResultItem] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        // Build safe FTS5 prefix query
+        let terms = trimmed
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+        guard !terms.isEmpty else { return [] }
+        let ftsQuery = terms.map { "\"\($0)\"*" }.joined(separator: " AND ")
+
+        return try dbPool.read { db in
+            let rows = try Row.fetchAll(
+                db,
+                sql: """
+                    SELECT entity_id, entity_type, title,
+                           snippet(search_fts, 3, '[', ']', '...', 12) AS snip
+                    FROM search_fts
+                    WHERE search_fts MATCH ?
+                    ORDER BY bm25(search_fts, 0.0, 0.0, 5.0, 1.0)
+                    LIMIT ?
+                    """,
+                arguments: [ftsQuery, limit]
+            )
+            return rows.compactMap { row -> SearchResultItem? in
+                guard let id: String = row["entity_id"],
+                      let typeStr: String = row["entity_type"],
+                      let type = SearchResultItem.EntityType(rawValue: typeStr),
+                      let title: String = row["title"] else { return nil }
+                let snip: String = row["snip"] ?? ""
+                return SearchResultItem(entityID: id, entityType: type, title: title, snippet: snip)
+            }
+        }
+    }
+
+    private static func upsertFTS(_ db: Database, entityID: String, entityType: String, title: String, body: String) throws {
+        try db.execute(
+            sql: "DELETE FROM search_fts WHERE entity_id = ? AND entity_type = ?",
+            arguments: [entityID, entityType]
+        )
+        try db.execute(
+            sql: "INSERT INTO search_fts (entity_id, entity_type, title, body) VALUES (?, ?, ?, ?)",
+            arguments: [entityID, entityType, title, body]
+        )
+    }
+
+    private static func removeFTS(_ db: Database, entityID: String, entityType: String) throws {
+        try db.execute(
+            sql: "DELETE FROM search_fts WHERE entity_id = ? AND entity_type = ?",
+            arguments: [entityID, entityType]
+        )
+    }
+
+    // MARK: - Notes
+
+    public func saveNote(_ note: NoteRecord) throws {
+        try dbPool.write { db in
+            try note.save(db)
+            try Self.upsertFTS(db, entityID: note.id, entityType: "note", title: note.title, body: note.content)
+        }
+    }
+
+    public func listNotes() throws -> [NoteRecord] {
+        try dbPool.read { db in
+            try NoteRecord.fetchAll(db, sql: "SELECT * FROM notes ORDER BY is_pinned DESC, updated_at DESC")
+        }
+    }
+
+    public func toggleNotePinned(id: String) throws -> Bool {
+        try dbPool.write { db in
+            guard var note = try NoteRecord.fetchOne(db, key: id) else { return false }
+            note.isPinned.toggle()
+            try note.update(db)
+            return note.isPinned
+        }
+    }
+
+    public func deleteNote(id: String) throws {
+        try dbPool.write { db in
+            try Self.removeFTS(db, entityID: id, entityType: "note")
+            try db.execute(sql: "DELETE FROM notes WHERE id = ?", arguments: [id])
+        }
+    }
+
+    public func attachFile(_ fileID: String, toNote noteID: String) throws {
+        try dbPool.write { db in
+            try NoteAttachmentRecord(noteID: noteID, fileID: fileID).save(db)
+        }
+    }
+
+    public func detachFile(_ fileID: String, fromNote noteID: String) throws {
+        try dbPool.write { db in
+            try db.execute(
+                sql: "DELETE FROM note_attachments WHERE note_id = ? AND file_id = ?",
+                arguments: [noteID, fileID]
+            )
+        }
+    }
+
+    public func fetchAttachedFiles(noteID: String) throws -> [FileRecord] {
+        try dbPool.read { db in
+            try FileRecord.fetchAll(
+                db,
+                sql: """
+                    SELECT f.* FROM files f
+                    INNER JOIN note_attachments na ON na.file_id = f.id
+                    WHERE na.note_id = ? AND f.deleted_at IS NULL
+                    ORDER BY f.name COLLATE NOCASE ASC
+                    """,
+                arguments: [noteID]
+            )
+        }
+    }
+
+    public func fetchAllNoteAttachments() throws -> [NoteAttachmentRecord] {
+        try dbPool.read { db in
+            try NoteAttachmentRecord.fetchAll(db)
+        }
+    }
+
+    // MARK: - Mirror Rules
+
+    public func saveMirrorRule(_ rule: MirrorRuleRecord) throws {
+        try dbPool.write { db in
+            try rule.save(db)
+        }
+    }
+
+    public func listMirrorRules() throws -> [MirrorRuleRecord] {
+        try dbPool.read { db in
+            try MirrorRuleRecord.fetchAll(db, sql: "SELECT * FROM mirror_rules ORDER BY local_path ASC")
+        }
+    }
+
+    public func deleteMirrorRule(id: String) throws {
+        try dbPool.write { db in
+            try db.execute(sql: "DELETE FROM mirror_rules WHERE id = ?", arguments: [id])
+        }
+    }
+
+    public func updateMirrorSyncTimestamp(id: String, timestamp: Int64 = Int64(Date().timeIntervalSince1970)) throws {
+        try dbPool.write { db in
+            try db.execute(sql: "UPDATE mirror_rules SET last_sync_at = ? WHERE id = ?", arguments: [timestamp, id])
+        }
+    }
+
+    // MARK: - Two-Way Mirror File State & Subtree Queries
+
+    public func fetchMirrorFileState(ruleID: String, relPath: String) throws -> MirrorFileStateRecord? {
+        try dbPool.read { db in
+            try MirrorFileStateRecord.fetchOne(
+                db,
+                sql: "SELECT * FROM mirror_file_state WHERE rule_id = ? AND rel_path = ?",
+                arguments: [ruleID, relPath]
+            )
+        }
+    }
+
+    public func upsertMirrorFileState(_ state: MirrorFileStateRecord) throws {
+        try dbPool.write { db in
+            try state.save(db)
+        }
+    }
+
+    public func listMirrorFileStates(ruleID: String) throws -> [MirrorFileStateRecord] {
+        try dbPool.read { db in
+            try MirrorFileStateRecord.fetchAll(
+                db,
+                sql: "SELECT * FROM mirror_file_state WHERE rule_id = ?",
+                arguments: [ruleID]
+            )
+        }
+    }
+
+    public struct SubtreeFileEntry: Sendable, Identifiable, Hashable {
+        public let relPath: String
+        public let file: FileRecord
+        public let versionCount: Int
+
+        public var id: String { file.id }
+
+        public init(relPath: String, file: FileRecord, versionCount: Int) {
+            self.relPath = relPath
+            self.file = file
+            self.versionCount = versionCount
+        }
+    }
+
+    /// Lists all active current-version files inside `rootFolderID` (including nested subfolders)
+    /// along with their relative Unix-style path (e.g. `Subfolder/doc.pdf`) and total version count.
+    public func listSubtreeFiles(inFolderID rootFolderID: String) throws -> [SubtreeFileEntry] {
+        try dbPool.read { db in
+            var result: [SubtreeFileEntry] = []
+            var visited = Set<String>()
+
+            func walk(folderID: String, prefix: String) throws {
+                guard visited.insert(folderID).inserted else { return }
+
+                let files = try FileRecord.fetchAll(
+                    db,
+                    sql: "SELECT * FROM files WHERE folder_id = ? AND is_current_version = 1 AND deleted_at IS NULL ORDER BY name COLLATE NOCASE ASC",
+                    arguments: [folderID]
+                )
+                for f in files {
+                    let rel = prefix.isEmpty ? f.name : "\(prefix)/\(f.name)"
+                    let rootID = f.versionOf ?? f.id
+                    let count = try Int.fetchOne(
+                        db,
+                        sql: "SELECT COUNT(*) FROM files WHERE id = ? OR version_of = ?",
+                        arguments: [rootID, rootID]
+                    ) ?? 1
+                    result.append(SubtreeFileEntry(relPath: rel, file: f, versionCount: count))
+                }
+
+                let children = try FolderRecord.fetchAll(
+                    db,
+                    sql: "SELECT * FROM folders WHERE parent_id = ? AND deleted_at IS NULL ORDER BY name COLLATE NOCASE ASC",
+                    arguments: [folderID]
+                )
+                for sub in children {
+                    let subPrefix = prefix.isEmpty ? sub.name : "\(prefix)/\(sub.name)"
+                    try walk(folderID: sub.id, prefix: subPrefix)
+                }
+            }
+
+            try walk(folderID: rootFolderID, prefix: "")
+            return result
+        }
+    }
+
+    /// Resolves the relative path of `file` if it lives inside `rootFolderID`'s active subtree.
+    public func relativePath(of file: FileRecord, insideFolderID rootFolderID: String) throws -> String? {
+        guard let folderID = file.folderID else { return nil }
+        if folderID == rootFolderID {
+            return file.name
+        }
+        let chain = try folderPath(for: folderID)
+        guard let idx = chain.firstIndex(where: { $0.id == rootFolderID }) else {
+            return nil
+        }
+        let subParts = chain[(idx + 1)...].map(\.name)
+        return (subParts + [file.name]).joined(separator: "/")
+    }
+
+    // MARK: - File Cache (LRU)
+
+    public func upsertCacheEntry(_ entry: FileCacheRecord) throws {
+        try dbPool.write { db in
+            try entry.save(db)
+        }
+    }
+
+    public func fetchCacheEntry(fileID: String) throws -> FileCacheRecord? {
+        try dbPool.read { db in
+            try FileCacheRecord.fetchOne(db, key: fileID)
+        }
+    }
+
+    public func touchCacheEntry(fileID: String) throws {
+        try dbPool.write { db in
+            let now = Int64(Date().timeIntervalSince1970)
+            try db.execute(sql: "UPDATE file_cache SET last_accessed_at = ? WHERE file_id = ?", arguments: [now, fileID])
+        }
+    }
+
+    public func removeCacheEntry(fileID: String) throws {
+        try dbPool.write { db in
+            try db.execute(sql: "DELETE FROM file_cache WHERE file_id = ?", arguments: [fileID])
+        }
+    }
+
+    public func listCacheEntriesLRU() throws -> [FileCacheRecord] {
+        try dbPool.read { db in
+            try FileCacheRecord.fetchAll(db, sql: "SELECT * FROM file_cache ORDER BY last_accessed_at ASC")
+        }
+    }
+
+    public func fetchCachedFileIDs() throws -> Set<String> {
+        try dbPool.read { db in
+            let entries = try FileCacheRecord.fetchAll(db)
+            var valid = Set<String>()
+            for e in entries where FileManager.default.fileExists(atPath: e.pathOnDisk) {
+                valid.insert(e.fileID)
+            }
+            return valid
+        }
+    }
+
+    // MARK: - Activity, Settings, Sync State, Manifest Snapshot
+
+    public func fetchActivityLog(itemID: String? = nil, limit: Int = 50) throws -> [ActivityLogRecord] {
+        try dbPool.read { db in
+            if let itemID {
+                return try ActivityLogRecord.fetchAll(
+                    db,
+                    sql: "SELECT * FROM activity_log WHERE item_id = ? ORDER BY timestamp DESC LIMIT ?",
+                    arguments: [itemID, limit]
+                )
+            } else {
+                return try ActivityLogRecord.fetchAll(
+                    db,
+                    sql: "SELECT * FROM activity_log ORDER BY timestamp DESC LIMIT ?",
+                    arguments: [limit]
+                )
+            }
+        }
+    }
+
+    private static func logActivity(_ db: Database, itemID: String, itemName: String, itemType: String, actionType: String, details: String?) throws {
+        let entry = ActivityLogRecord(
+            itemID: itemID,
+            itemName: itemName,
+            itemType: itemType,
+            actionType: actionType,
+            details: details
+        )
+        try entry.insert(db)
+    }
+
+    public func getSetting(key: String) throws -> String? {
+        try dbPool.read { db in
+            try String.fetchOne(db, sql: "SELECT value FROM settings WHERE key = ?", arguments: [key])
+        }
+    }
+
+    public func setSetting(key: String, value: String) throws {
+        try dbPool.write { db in
+            try db.execute(
+                sql: "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                arguments: [key, value]
+            )
+        }
+    }
+
+    public func getSyncState(key: String) throws -> String? {
+        try dbPool.read { db in
+            try String.fetchOne(db, sql: "SELECT value FROM sync_state WHERE key = ?", arguments: [key])
+        }
+    }
+
+    public func setSyncState(key: String, value: String) throws {
+        try dbPool.write { db in
+            try db.execute(
+                sql: "INSERT INTO sync_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                arguments: [key, value]
+            )
+        }
+    }
+
+    public func fetchStorageStats() throws -> StorageStats {
+        try dbPool.read { db in
+            let totalFiles = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM files WHERE is_current_version = 1 AND deleted_at IS NULL") ?? 0
+            let totalFolders = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM folders WHERE deleted_at IS NULL") ?? 0
+            let totalCloudBytes = try Int64.fetchOne(db, sql: "SELECT COALESCE(SUM(size), 0) FROM files WHERE deleted_at IS NULL") ?? 0
+            let cachedFiles = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM file_cache") ?? 0
+            let cachedBytes = try Int64.fetchOne(db, sql: "SELECT COALESCE(SUM(size_bytes), 0) FROM file_cache") ?? 0
+            return StorageStats(
+                totalFiles: totalFiles,
+                totalFolders: totalFolders,
+                totalCloudBytes: totalCloudBytes,
+                cachedFiles: cachedFiles,
+                cachedBytes: cachedBytes
+            )
+        }
+    }
+
+    public func exportFullSnapshot(storageChatID: Int64? = nil) throws -> (folders: [FolderRecord], files: [FileRecord], chunks: [ChunkRecord], notes: [NoteRecord], attachments: [NoteAttachmentRecord]) {
+        try dbPool.read { db in
+            let folders = try FolderRecord.fetchAll(db)
+            let allFiles = try FileRecord.fetchAll(db)
+            let allChunks = try ChunkRecord.fetchAll(db)
+            let notes = try NoteRecord.fetchAll(db)
+            let allAttachments = try NoteAttachmentRecord.fetchAll(db)
+
+            guard let targetChatID = storageChatID, targetChatID != 0 else {
+                return (folders, allFiles, allChunks, notes, allAttachments)
+            }
+
+            let chunksByFile = Dictionary(grouping: allChunks, by: \.fileID)
+            let files = allFiles.filter { file in
+                guard file.storageChatID == targetChatID else { return false }
+                let fileChunks = chunksByFile[file.id] ?? []
+                return fileChunks.allSatisfy { $0.chatID == targetChatID }
+            }
+            let validFileIDs = Set(files.map(\.id))
+            let chunks = allChunks.filter { validFileIDs.contains($0.fileID) && $0.chatID == targetChatID }
+            let attachments = allAttachments.filter { validFileIDs.contains($0.fileID) }
+            return (folders, files, chunks, notes, attachments)
+        }
+    }
+
+    /// Removes any files/chunks belonging to a different Telegram chat (e.g. Saved Messages records
+    /// that leaked into a channel's manifest or local DB) and prunes folders that ONLY contained foreign files.
+    @discardableResult
+    public func purgeCrossChatFiles(keepingStorageChatID targetChatID: Int64) throws -> Int {
+        guard targetChatID != 0 else { return 0 }
+        return try dbPool.write { db in
+            let allFiles = try FileRecord.fetchAll(db)
+            let allChunks = try ChunkRecord.fetchAll(db)
+            let chunksByFile = Dictionary(grouping: allChunks, by: \.fileID)
+
+            var foreignFileIDs: [String] = []
+            var foldersWithForeign = Set<String>()
+            var foldersWithValid = Set<String>()
+
+            for file in allFiles {
+                let fChunks = chunksByFile[file.id] ?? []
+                let belongs = (file.storageChatID == targetChatID) && fChunks.allSatisfy { $0.chatID == targetChatID }
+                if belongs {
+                    if let fid = file.folderID { foldersWithValid.insert(fid) }
+                } else {
+                    foreignFileIDs.append(file.id)
+                    if let fid = file.folderID { foldersWithForeign.insert(fid) }
+                }
+            }
+
+            guard !foreignFileIDs.isEmpty else { return 0 }
+
+            for fileID in foreignFileIDs {
+                try db.execute(sql: "DELETE FROM file_cache WHERE file_id = ?", arguments: [fileID])
+                try db.execute(sql: "DELETE FROM chunks WHERE file_id = ?", arguments: [fileID])
+                try db.execute(sql: "DELETE FROM files WHERE id = ?", arguments: [fileID])
+                try Self.removeFTS(db, entityID: fileID, entityType: "file")
+            }
+
+            // Prune folders that exclusively held foreign files and have no remaining valid children
+            let candidateFolders = foldersWithForeign.subtracting(foldersWithValid)
+            for folderID in candidateFolders {
+                let remainingFiles = try Int.fetchOne(
+                    db,
+                    sql: "SELECT COUNT(*) FROM files WHERE folder_id = ?",
+                    arguments: [folderID]
+                ) ?? 0
+                let remainingSubfolders = try Int.fetchOne(
+                    db,
+                    sql: "SELECT COUNT(*) FROM folders WHERE parent_id = ?",
+                    arguments: [folderID]
+                ) ?? 0
+                if remainingFiles == 0 && remainingSubfolders == 0 {
+                    try db.execute(sql: "DELETE FROM folders WHERE id = ?", arguments: [folderID])
+                    try Self.removeFTS(db, entityID: folderID, entityType: "folder")
+                }
+            }
+
+            _ = try Self.allocateChangeSeq(db)
+            return foreignFileIDs.count
+        }
+    }
+
+    public func importManifestSnapshot(
+        folders: [FolderRecord],
+        files: [FileRecord],
+        chunks: [ChunkRecord],
+        notes: [NoteRecord],
+        attachments: [NoteAttachmentRecord],
+        expectedStorageChatID: Int64? = nil
+    ) throws {
+        try dbPool.write { db in
+            let seq = try Self.allocateChangeSeq(db)
+
+            // Pre-filter files to reject junk and (when expectedStorageChatID is set) any cross-chat leaks
+            let chunksByFile = Dictionary(grouping: chunks, by: \.fileID)
+            var keptFiles: [FileRecord] = []
+            var foldersWithKeptFiles = Set<String>()
+            var foldersWithForeignFiles = Set<String>()
+
+            for f in files {
+                let isJunk = f.isExternal && (
+                    f.name.hasPrefix("FOLDED_")
+                    || f.name.hasPrefix("FOLDED-")
+                    || f.name.hasPrefix("commit-")
+                    || f.name.hasPrefix("folded_manifest")
+                )
+                if isJunk { continue }
+
+                if let targetChatID = expectedStorageChatID, targetChatID != 0 {
+                    let fChunks = chunksByFile[f.id] ?? []
+                    let matchesChat = (f.storageChatID == targetChatID) && fChunks.allSatisfy { $0.chatID == targetChatID }
+                    if !matchesChat {
+                        if let fid = f.folderID { foldersWithForeignFiles.insert(fid) }
+                        continue
+                    }
+                }
+                keptFiles.append(f)
+                if let fid = f.folderID { foldersWithKeptFiles.insert(fid) }
+            }
+
+            // Skip folders that ONLY existed to hold leaked cross-chat files
+            let foreignOnlyFolderIDs = foldersWithForeignFiles.subtracting(foldersWithKeptFiles)
+            let filteredFolders = folders.filter { !foreignOnlyFolderIDs.contains($0.id) }
+
+            // Topologically sort folders (parents before children) to satisfy parent_id foreign keys
+            let folderByID = Dictionary(uniqueKeysWithValues: filteredFolders.map { ($0.id, $0) })
+            var sortedFolders: [FolderRecord] = []
+            sortedFolders.reserveCapacity(filteredFolders.count)
+            var placed = Set<String>()
+
+            func place(_ folder: FolderRecord, stack: inout Set<String>) {
+                guard !placed.contains(folder.id), !stack.contains(folder.id) else { return }
+                stack.insert(folder.id)
+                if let pid = folder.parentID, let parent = folderByID[pid] {
+                    place(parent, stack: &stack)
+                }
+                stack.remove(folder.id)
+                placed.insert(folder.id)
+                sortedFolders.append(folder)
+            }
+            for f in filteredFolders {
+                var stack = Set<String>()
+                place(f, stack: &stack)
+            }
+
+            let validFolderIDs = Set(sortedFolders.map(\.id))
+            for var folder in sortedFolders {
+                if let pid = folder.parentID, !validFolderIDs.contains(pid) {
+                    if (try FolderRecord.fetchOne(db, key: pid)) == nil {
+                        folder.parentID = nil
+                    }
+                }
+                if let existing = try FolderRecord.fetchOne(db, key: folder.id),
+                   existing.updatedAt > folder.updatedAt {
+                    continue
+                }
+                folder.changeSeq = seq
+                try folder.save(db)
+                if folder.deletedAt == nil {
+                    try Self.upsertFTS(db, entityID: folder.id, entityType: "folder", title: folder.name, body: "")
+                } else {
+                    try Self.removeFTS(db, entityID: folder.id, entityType: "folder")
+                }
+            }
+
+            let keptFileIDs = Set(keptFiles.map(\.id))
+            for var file in keptFiles {
+                if let fid = file.folderID, (try FolderRecord.fetchOne(db, key: fid)) == nil {
+                    file.folderID = nil
+                }
+                if let existing = try FileRecord.fetchOne(db, key: file.id),
+                   existing.updatedAt > file.updatedAt {
+                    continue
+                }
+                file.changeSeq = seq
+                try file.save(db)
+                if file.isCurrentVersion && file.deletedAt == nil {
+                    try Self.upsertFTS(db, entityID: file.id, entityType: "file", title: file.name, body: "")
+                } else {
+                    try Self.removeFTS(db, entityID: file.id, entityType: "file")
+                }
+            }
+            for chunk in chunks where keptFileIDs.contains(chunk.fileID) {
+                if let targetChatID = expectedStorageChatID, targetChatID != 0, chunk.chatID != targetChatID {
+                    continue
+                }
+                if (try FileRecord.fetchOne(db, key: chunk.fileID)) != nil {
+                    try chunk.save(db)
+                }
+            }
+            for note in notes {
+                if let existing = try NoteRecord.fetchOne(db, key: note.id),
+                   existing.updatedAt > note.updatedAt {
+                    continue
+                }
+                try note.save(db)
+                try Self.upsertFTS(db, entityID: note.id, entityType: "note", title: note.title, body: note.content)
+            }
+            for att in attachments where keptFileIDs.contains(att.fileID) {
+                if (try NoteRecord.fetchOne(db, key: att.noteID)) != nil,
+                   (try FileRecord.fetchOne(db, key: att.fileID)) != nil {
+                    try att.save(db)
+                }
+            }
+        }
+    }
+
+    public func purgeAllUserData() throws {
+        try dbPool.write { db in
+            try db.execute(sql: """
+                DELETE FROM note_attachments;
+                DELETE FROM notes;
+                DELETE FROM chunks;
+                DELETE FROM file_cache;
+                DELETE FROM mirror_file_state;
+                DELETE FROM mirror_rules;
+                DELETE FROM files;
+                DELETE FROM folders;
+                DELETE FROM activity_log;
+                DELETE FROM sync_state;
+                DELETE FROM search_fts;
+                DELETE FROM ipc_jobs;
+                """)
+        }
+    }
+
+    // MARK: - App Group SQLite IPC Queue (100% App Sandbox Compatible)
+
+    public struct IPCJobRow: Codable, FetchableRecord, PersistableRecord, Sendable {
+        public static let databaseTableName = "ipc_jobs"
+        public var id: String
+        public var requestJSON: String
+        public var status: String // pending, running, done, failed
+        public var progressDone: Int64
+        public var progressTotal: Int64
+        public var responseJSON: String?
+        public var errorMessage: String?
+        public var createdAt: Int64
+        public var updatedAt: Int64
+
+        public enum CodingKeys: String, CodingKey {
+            case id, status
+            case requestJSON = "request_json"
+            case progressDone = "progress_done"
+            case progressTotal = "progress_total"
+            case responseJSON = "response_json"
+            case errorMessage = "error_message"
+            case createdAt = "created_at"
+            case updatedAt = "updated_at"
+        }
+    }
+
+    public func enqueueIPCJob(id: String, requestJSON: String) throws {
+        try dbPool.write { db in
+            let now = Int64(Date().timeIntervalSince1970)
+            let row = IPCJobRow(
+                id: id,
+                requestJSON: requestJSON,
+                status: "pending",
+                progressDone: 0,
+                progressTotal: 0,
+                responseJSON: nil,
+                errorMessage: nil,
+                createdAt: now,
+                updatedAt: now
+            )
+            try row.insert(db)
+        }
+    }
+
+    public func claimPendingIPCJobs() throws -> [IPCJobRow] {
+        try dbPool.write { db in
+            let pending = try IPCJobRow.fetchAll(
+                db,
+                sql: "SELECT * FROM ipc_jobs WHERE status = 'pending' ORDER BY created_at ASC"
+            )
+            let now = Int64(Date().timeIntervalSince1970)
+            for job in pending {
+                try db.execute(
+                    sql: "UPDATE ipc_jobs SET status = 'running', updated_at = ? WHERE id = ?",
+                    arguments: [now, job.id]
+                )
+            }
+            return pending
+        }
+    }
+
+    public func updateIPCJobProgress(id: String, done: Int64, total: Int64) throws {
+        try dbPool.write { db in
+            let now = Int64(Date().timeIntervalSince1970)
+            try db.execute(
+                sql: "UPDATE ipc_jobs SET progress_done = ?, progress_total = ?, updated_at = ? WHERE id = ?",
+                arguments: [done, total, now, id]
+            )
+        }
+    }
+
+    public func completeIPCJob(id: String, responseJSON: String) throws {
+        try dbPool.write { db in
+            let now = Int64(Date().timeIntervalSince1970)
+            try db.execute(
+                sql: "UPDATE ipc_jobs SET status = 'done', response_json = ?, updated_at = ? WHERE id = ?",
+                arguments: [responseJSON, now, id]
+            )
+        }
+    }
+
+    public func failIPCJob(id: String, errorMessage: String) throws {
+        try dbPool.write { db in
+            let now = Int64(Date().timeIntervalSince1970)
+            try db.execute(
+                sql: "UPDATE ipc_jobs SET status = 'failed', error_message = ?, updated_at = ? WHERE id = ?",
+                arguments: [errorMessage, now, id]
+            )
+        }
+    }
+
+    public func fetchIPCJob(id: String) throws -> IPCJobRow? {
+        try dbPool.read { db in
+            try IPCJobRow.fetchOne(db, key: id)
+        }
+    }
+
+    public func deleteIPCJob(id: String) throws {
+        try dbPool.write { db in
+            try db.execute(sql: "DELETE FROM ipc_jobs WHERE id = ?", arguments: [id])
+        }
+    }
+
+    public func cleanupStaleIPCJobs(olderThanSeconds: Int64 = 300) throws {
+        try dbPool.write { db in
+            let cutoff = Int64(Date().timeIntervalSince1970) - olderThanSeconds
+            try db.execute(sql: "DELETE FROM ipc_jobs WHERE updated_at < ?", arguments: [cutoff])
+        }
+    }
+}
+

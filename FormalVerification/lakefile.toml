@@ -1,0 +1,7 @@
+name = "folded_proofs"
+version = "0.1.0"
+defaultTargets = ["FoldedProofs"]
+
+[[lean_lib]]
+name = "FoldedProofs"
+

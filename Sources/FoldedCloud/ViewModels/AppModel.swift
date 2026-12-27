@@ -1,0 +1,1289 @@
+import AppKit
+import CryptoKit
+import FoldedCore
+import Foundation
+import Observation
+import ServiceManagement
+import UniformTypeIdentifiers
+
+public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
+    case general
+    case storage
+    case mirrors
+    case security
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .general: return "Основные"
+        case .storage: return "Хранилище"
+        case .mirrors: return "Зеркала"
+        case .security: return "Шифрование"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .general: return "gearshape"
+        case .storage: return "internaldrive"
+        case .mirrors: return "folder.badge.gearshape"
+        case .security: return "lock.shield"
+        }
+    }
+}
+
+@MainActor
+@Observable
+public final class AppModel {
+    // Core services (zero standalone file-browser or streaming bloat)
+    public let paths: AppPaths
+    public let config: AppConfiguration
+    public let database: DatabaseManager
+    public let keychain: KeychainVault
+    public let tdlib: TDLibService
+    public let cacheManager: CacheManager
+    public let spotlight: SpotlightIndexer
+    public let ocrEngine: OCREngine
+    public let registrar: FileProviderRegistrar
+    public let transferEngine: TransferEngine
+    public let manifestSync: ManifestSyncService
+    public let updater: AppUpdaterService
+    public var mirrorEngine: MirrorEngine!
+    private var ipcServer: AppGroupIPCServer?
+
+    // Auth & Onboarding
+    public var authState: TelegramAuthState = .idle
+    public var userProfile: TelegramUserProfile?
+    public var storageChatID: Int64 = 0
+    public var needsOnboarding: Bool = false
+    public var isPreparingWorkspace: Bool = false
+    public var isLoadingChannels: Bool = false
+    public var availableChannels: [TelegramChannelInfo] = []
+    public var storageHubHealth: StorageHubHealth = .unknown
+    public var isE2EEEnabled: Bool = false
+    public var lastGeneratedRecoveryKey: String?
+
+    // Preferences, Help & Updates
+    public var selectedSettingsTab: SettingsTab = .general
+    public var showHelpSheet: Bool = false
+    public var showUpdateSheet: Bool = false
+    public var updateState: AppUpdateState = .idle
+    public var autoCheckUpdates: Bool = true
+    public var autoInstallUpdates: Bool = false
+    private var mainWindowOpener: (() -> Void)? = nil
+
+    public static let openMainWindowNotification = Notification.Name("com.folded.cloud.openMainWindow")
+
+    public func registerMainWindowOpener(_ opener: @escaping () -> Void) {
+        self.mainWindowOpener = opener
+    }
+
+    // Live Transfers & Mirrors
+    public var transfers: [TransferItemSnapshot] = []
+    public var mirrorRules: [MirrorRuleRecord] = []
+    public var mirrorRuntimeStatuses: [String: MirrorRuntimeStatus] = [:]
+    public var mirrorFolderStats: [String: DatabaseManager.FolderStats] = [:]
+
+    // Settings & Telemetry
+    public var maxConcurrentChunks: Int = 3
+    public var maxCacheGB: Double = 10.0
+    public var customChunkLimitGB: Double = 1.9
+    public var autostartEnabled: Bool = false
+    public var autostartRequiresApproval: Bool = false
+    public var fileProviderStatus: FileProviderStatus = .notRegistered
+    public var fileProviderRegistered: Bool { fileProviderStatus == .enabled }
+    public var storageStats: StorageStats = StorageStats(totalFiles: 0, totalFolders: 0, totalCloudBytes: 0, cachedFiles: 0, cachedBytes: 0)
+    public var isSyncingManifest: Bool = false
+
+    // Global Banner (for Auth / Preferences window)
+    public var bannerMessage: String? = nil
+    public var bannerIsError: Bool = false
+
+    private var authStreamTask: Task<Void, Never>?
+    private var transferObserverID: UUID?
+    private var activeAppObserver: NSObjectProtocol?
+    private var attemptedThumbnailIDs: Set<String> = []
+    private var hasShutDown: Bool = false
+
+    public init() {
+        let cfg = AppConfiguration.fromBundle()
+        self.config = cfg
+        let resolvedPaths = AppPaths.resolved(appGroupID: cfg.appGroupID)
+        self.paths = resolvedPaths
+        try? resolvedPaths.ensureDirectoriesExist()
+
+        let db: DatabaseManager
+        do {
+            db = try DatabaseManager(url: resolvedPaths.databaseURL)
+        } catch {
+            NSLog("CRITICAL: Failed to open App Group database at %@: %@", resolvedPaths.databaseURL.path, String(describing: error))
+            let fallback = FileManager.default.temporaryDirectory.appendingPathComponent("folded_fallback.sqlite")
+            db = try! DatabaseManager(url: fallback)
+        }
+        self.database = db
+        self.keychain = KeychainVault()
+        self.tdlib = TDLibService(paths: resolvedPaths)
+        self.cacheManager = CacheManager(database: db, paths: resolvedPaths)
+        self.spotlight = SpotlightIndexer()
+        self.ocrEngine = OCREngine(spotlight: self.spotlight, cacheManager: self.cacheManager)
+        self.registrar = FileProviderRegistrar()
+        self.transferEngine = TransferEngine(
+            database: db,
+            tdlib: self.tdlib,
+            cacheManager: self.cacheManager,
+            ocrEngine: self.ocrEngine,
+            registrar: self.registrar,
+            paths: resolvedPaths
+        )
+        self.manifestSync = ManifestSyncService(
+            database: db,
+            tdlib: self.tdlib,
+            registrar: self.registrar,
+            paths: resolvedPaths
+        )
+        self.updater = AppUpdaterService(
+            repoSlug: cfg.githubRepo,
+            currentVersionString: cfg.appVersion,
+            paths: resolvedPaths
+        )
+
+        self.mirrorEngine = MirrorEngine(
+            database: db,
+            syncFileHandler: { [weak self] localURL, rule, relativeSubpath in
+                guard let self else { return nil }
+                return await self.handleMirroredFileUpload(localURL: localURL, rule: rule, relativeSubpath: relativeSubpath)
+            },
+            downloadFileHandler: { [weak self] file, destinationURL in
+                guard let self else { return false }
+                return await self.handleMirroredFileDownload(file: file, destinationURL: destinationURL)
+            }
+        )
+
+        loadPersistedSettings()
+        refreshAutostartState()
+    }
+
+    public var activeTransfers: [TransferItemSnapshot] {
+        transfers.filter { !$0.isFinished }
+    }
+
+    public var activeTransferCount: Int {
+        activeTransfers.count
+    }
+
+    public var isAuthenticated: Bool {
+        if case .ready = authState, !needsOnboarding { return true }
+        return false
+    }
+
+    // MARK: - Lifecycle Bootstrap
+
+    public func bootstrap() async {
+        transferObserverID = await transferEngine.observeTransfers { [weak self] snapshots in
+            Task { @MainActor in
+                self?.transfers = snapshots
+            }
+        }
+
+        await mirrorEngine.setStatusObserver { [weak self] in
+            Task { @MainActor in
+                self?.reloadMirrors()
+            }
+        }
+
+        // Start App Group IPC server so FoldedFileProvider.appex communicates reliably with our daemon
+        startIPCServer()
+
+        // Start periodic GitHub Releases update checker if enabled
+        if autoCheckUpdates {
+            await updater.startPeriodicChecks { [weak self] in
+                await self?.checkForUpdates(manual: false)
+            }
+        }
+
+        // Refresh File Provider, Login Item & Storage Channel health whenever user returns from System Settings / Telegram
+        activeAppObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            Task { @MainActor in
+                self.refreshAutostartState()
+                await self.refreshFileProviderStatus()
+                if self.storageChatID != 0 {
+                    await self.refreshStorageHubHealth()
+                }
+            }
+        }
+
+        let stream = await tdlib.authStateStream()
+        authStreamTask?.cancel()
+        authStreamTask = Task { [weak self] in
+            for await state in stream {
+                guard let self else { break }
+                await self.handleAuthStateChange(state)
+            }
+        }
+
+        if config.hasTelegramCredentials {
+            do {
+                try await tdlib.start(apiID: config.telegramAPIID, apiHash: config.telegramAPIHash)
+            } catch {
+                showBanner(error.localizedDescription, isError: true)
+            }
+        } else if let savedIDStr = try? database.getSetting(key: "telegram_api_id"),
+                  let savedID = Int(savedIDStr),
+                  let savedHash = try? database.getSetting(key: "telegram_api_hash"),
+                  savedID > 0, !savedHash.isEmpty {
+            try? await tdlib.start(apiID: savedID, apiHash: savedHash)
+        }
+    }
+
+    public func shutdownAsync() async {
+        guard !hasShutDown else { return }
+        hasShutDown = true
+
+        authStreamTask?.cancel()
+        authStreamTask = nil
+        if let activeAppObserver {
+            NotificationCenter.default.removeObserver(activeAppObserver)
+            self.activeAppObserver = nil
+        }
+
+        // Disconnect Finder domain FIRST with native Google-Drive-style banner so Finder immediately
+        // displays "Синхронизацию этих файлов можно выполнять, только если запущен Folded Cloud."
+        // and refuses futile download requests while the app is closed.
+        await registrar.disconnectDomain(reason: AppPaths.hostDisconnectedReason, temporary: true)
+
+        ipcServer?.stop()
+        ipcServer = nil
+
+        await updater.stopPeriodicChecks()
+        await mirrorEngine.stopAll()
+        await manifestSync.stopBackgroundCrawler()
+        await tdlib.shutdown()
+    }
+
+    public func shutdown() {
+        Task { await shutdownAsync() }
+    }
+
+    public func configureManualAPICredentials(apiID: Int, apiHash: String) async {
+        try? database.setSetting(key: "telegram_api_id", value: String(apiID))
+        try? database.setSetting(key: "telegram_api_hash", value: apiHash)
+        do {
+            try await tdlib.start(apiID: apiID, apiHash: apiHash)
+        } catch {
+            showBanner(error.localizedDescription, isError: true)
+        }
+    }
+
+    // MARK: - Auth & Onboarding
+
+    private func handleAuthStateChange(_ state: TelegramAuthState) async {
+        self.authState = state
+        switch state {
+        case .ready(let profile):
+            self.userProfile = profile
+            if customChunkLimitGB <= 1.9 && profile.isPremium {
+                customChunkLimitGB = 3.9
+            }
+            await onAuthenticated(profile: profile)
+        case .error(let msg):
+            showBanner(msg, isError: true)
+        default:
+            break
+        }
+    }
+
+    private func onAuthenticated(profile: TelegramUserProfile) async {
+        isPreparingWorkspace = true
+        defer { isPreparingWorkspace = false }
+
+        if let savedChatStr = try? database.getSyncState(key: "storage_chat_id"),
+           let chatID = Int64(savedChatStr), chatID != 0 {
+            self.storageChatID = chatID
+            self.needsOnboarding = false
+            await activateWorkspace(chatID: chatID, isPremium: profile.isPremium)
+        } else {
+            self.availableChannels = (try? await tdlib.listUserChannels()) ?? []
+            self.needsOnboarding = true
+        }
+    }
+
+    public func refreshAvailableChannels() async {
+        isLoadingChannels = true
+        defer { isLoadingChannels = false }
+        self.availableChannels = (try? await tdlib.listUserChannels()) ?? []
+    }
+
+    public func refreshStorageHubHealth() async {
+        guard storageChatID != 0 else {
+            storageHubHealth = .unknown
+            return
+        }
+        let health = await tdlib.inspectStorageHubHealth(chatID: storageChatID)
+        storageHubHealth = health
+    }
+
+    public func completeOnboardingStorageStep(
+        useSavedMessages: Bool,
+        channelID: Int64?,
+        createNewChannelTitle: String?,
+        enableE2EE: Bool,
+        passphrase: String?
+    ) async -> Bool {
+        do {
+            let chosenChatID: Int64
+            if useSavedMessages {
+                chosenChatID = try await tdlib.getSavedMessagesChatID()
+            } else if let title = createNewChannelTitle, !title.trimmingCharacters(in: .whitespaces).isEmpty {
+                let created = try await tdlib.createStorageChannel(title: title.trimmingCharacters(in: .whitespaces))
+                chosenChatID = created.id
+            } else if let channelID {
+                // Server-side security check: only creator-owned private solo channels allowed!
+                let validated = try await tdlib.validatePrivateSoloChannel(chatID: channelID)
+                chosenChatID = validated.id
+            } else {
+                chosenChatID = try await tdlib.getSavedMessagesChatID()
+            }
+
+            if enableE2EE {
+                try setupE2EEKey(passphrase: passphrase)
+            } else {
+                isE2EEEnabled = false
+                try? database.setSetting(key: "e2ee_enabled", value: "0")
+            }
+
+            self.storageChatID = chosenChatID
+            await activateWorkspace(chatID: chosenChatID, isPremium: userProfile?.isPremium ?? false)
+            return true
+        } catch {
+            showBanner(error.localizedDescription, isError: true)
+            return false
+        }
+    }
+
+    public func finishOnboarding(openFinder: Bool) async {
+        needsOnboarding = false
+        await refreshFileProviderStatus()
+        if fileProviderStatus == .enabled {
+            await registrar.signalChanges()
+        }
+        reloadDaemonState()
+        if openFinder {
+            if fileProviderStatus == .needsUserApproval {
+                await openFileProviderSettings()
+            } else {
+                await revealInFinder()
+            }
+        }
+    }
+
+    private func activateWorkspace(chatID: Int64, isPremium: Bool) async {
+        var activeKey: SymmetricKey? = nil
+        if isE2EEEnabled, let key = try? keychain.loadMasterKey() {
+            activeKey = key
+        }
+
+        await manifestSync.setStorageChatID(chatID) { [weak self] in
+            await MainActor.run {
+                self?.reloadDaemonState()
+                self?.prefetchCloudThumbnails()
+            }
+            if let self {
+                await self.mirrorEngine.pullCloudUpdatesForAllTwoWayMirrors()
+                await MainActor.run { self.reloadMirrors() }
+            }
+        }
+        await transferEngine.configure(
+            storageChatID: chatID,
+            isPremium: isPremium,
+            maxConcurrentChunks: maxConcurrentChunks,
+            customChunkLimitGB: customChunkLimitGB,
+            encryptionEnabled: isE2EEEnabled,
+            masterKey: activeKey
+        ) { [weak self] in
+            await self?.manifestSync.schedulePushManifest()
+        }
+        await cacheManager.updateMaxCacheBytes(Int64(maxCacheGB * 1024 * 1024 * 1024))
+
+        // Always ensure File Provider domain is registered for Finder
+        let needsOneTimeFPReset = ((try? database.getSyncState(key: "fp_clean_v2")) != "1")
+        if needsOneTimeFPReset {
+            try? await registrar.resetAndRegisterDomain()
+            try? database.setSyncState(key: "fp_clean_v2", value: "1")
+        } else {
+            try? await registrar.registerDomain()
+        }
+        await refreshFileProviderStatus()
+
+        // Open the Storage Hub chat in TDLib FIRST and subscribe to both health changes & live incoming messages.
+        // Keeping a private channel open via `openChat` is required for TDLib to hydrate history & deliver live updates.
+        await tdlib.setActiveStorageChat(
+            chatID: chatID,
+            onHealthChange: { [weak self] in
+                Task { @MainActor in
+                    await self?.refreshStorageHubHealth()
+                }
+            },
+            onRemoteActivity: { [weak self] in
+                guard let self else { return }
+                Task {
+                    await self.manifestSync.scheduleRemoteRefresh()
+                }
+            }
+        )
+        await refreshStorageHubHealth()
+
+        // Pull latest manifest & discover recent files in Storage Hub (works identically for channels & Saved Messages)
+        isSyncingManifest = true
+        _ = try? await manifestSync.pullManifest()
+        await manifestSync.crawlExternalDocumentsOnce()
+        isSyncingManifest = false
+
+        // Always signal Finder after initial pull (and send a follow-up signal if the FP domain was just reset
+        // so macOS fileproviderd never misses the initial working-set enumeration while spinning up).
+        if fileProviderStatus == .enabled {
+            await registrar.signalChanges()
+            if needsOneTimeFPReset {
+                Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(1500))
+                    await self?.registrar.signalChanges()
+                }
+            }
+        }
+
+        await manifestSync.startBackgroundCrawler()
+        await mirrorEngine.startAll()
+        reloadDaemonState()
+        prefetchCloudThumbnails()
+    }
+
+    public func refreshFileProviderStatus() async {
+        let previous = fileProviderStatus
+        var current = await registrar.checkStatus()
+
+        // If user is authenticated and Finder domain was removed/unregistered externally, auto-register it back!
+        if current == .notRegistered && storageChatID != 0 {
+            try? await registrar.registerDomain()
+            current = await registrar.checkStatus()
+        }
+
+        fileProviderStatus = current
+        if current == .enabled && storageChatID != 0 {
+            await registrar.ensureConnected()
+        }
+        if previous != .enabled && current == .enabled {
+            await registrar.signalChanges()
+        }
+    }
+
+    public func openFileProviderSettings() async {
+        await registrar.openSystemSettingsForExtensions()
+    }
+
+    public func requestQRCode() async {
+        do {
+            try await tdlib.requestQRCodeLogin()
+        } catch {
+            showBanner(error.localizedDescription, isError: true)
+        }
+    }
+
+    public func submitPhone(_ phone: String) async {
+        do {
+            try await tdlib.submitPhoneNumber(phone)
+        } catch {
+            showBanner(error.localizedDescription, isError: true)
+        }
+    }
+
+    public func switchToPhoneLogin() async {
+        do {
+            try await tdlib.resetToPhoneLogin()
+        } catch {
+            showBanner(error.localizedDescription, isError: true)
+        }
+    }
+
+    public func submitCode(_ code: String) async {
+        do {
+            try await tdlib.submitAuthCode(code)
+        } catch {
+            showBanner(error.localizedDescription, isError: true)
+        }
+    }
+
+    public func submitPassword(_ password: String) async {
+        do {
+            try await tdlib.submitPassword(password)
+        } catch {
+            showBanner(error.localizedDescription, isError: true)
+        }
+    }
+
+    public func logout() async {
+        await transferEngine.cancelAllActive()
+        await mirrorEngine.stopAll()
+        await manifestSync.stopBackgroundCrawler()
+        await tdlib.clearActiveStorageChat()
+        await registrar.unregisterDomain()
+        try? await cacheManager.clearAllCache()
+        try? FileManager.default.removeItem(at: paths.thumbnailsDirectory)
+        try? FileManager.default.removeItem(at: paths.tempDirectory)
+        try? FileManager.default.removeItem(at: paths.rootDirectory.appendingPathComponent(FoldedManifestV2.fileName))
+        try? paths.ensureDirectoriesExist()
+        try? database.purgeAllUserData()
+        await spotlight.purgeAll()
+        await tdlib.fullLogoutAndReset()
+
+        userProfile = nil
+        storageChatID = 0
+        storageHubHealth = .unknown
+        needsOnboarding = false
+        fileProviderStatus = .notRegistered
+        mirrorRules = []
+        mirrorRuntimeStatuses = [:]
+        mirrorFolderStats = [:]
+        transfers = []
+        attemptedThumbnailIDs.removeAll()
+        reloadStats()
+        showBanner("Вы вышли из аккаунта Telegram")
+    }
+
+    // MARK: - E2EE Vault & Recovery Key
+
+    public func setupE2EEKey(passphrase: String? = nil) throws {
+        let key: SymmetricKey
+        if let passphrase, !passphrase.isEmpty {
+            let salt = CryptoEngine.generateFileSalt()
+            key = try KeychainVault.deriveKey(passphrase: passphrase, salt: salt)
+        } else if let existing = try? keychain.loadMasterKey() {
+            key = existing
+        } else {
+            key = CryptoEngine.generateMasterKey()
+        }
+        try keychain.saveMasterKey(key)
+        isE2EEEnabled = true
+        try? database.setSetting(key: "e2ee_enabled", value: "1")
+        lastGeneratedRecoveryKey = KeychainVault.exportRecoveryKey(key)
+        Task {
+            await transferEngine.updateEncryption(enabled: true, masterKey: key)
+        }
+    }
+
+    public func setE2EEEnabled(_ enabled: Bool) async {
+        if enabled {
+            do {
+                try setupE2EEKey()
+                showBanner("Сквозное шифрование AES-256 включено")
+            } catch {
+                showBanner(error.localizedDescription, isError: true)
+            }
+        } else {
+            isE2EEEnabled = false
+            try? database.setSetting(key: "e2ee_enabled", value: "0")
+            await transferEngine.updateEncryption(enabled: false, masterKey: nil)
+            showBanner("Шифрование отключено для новых загрузок")
+        }
+    }
+
+    public func revealRecoveryKeyWithTouchID() async -> String? {
+        do {
+            try await keychain.authenticateWithBiometrics(reason: "Просмотр ключа восстановления Folded Cloud")
+            let key = try keychain.loadMasterKey()
+            return KeychainVault.exportRecoveryKey(key)
+        } catch {
+            showBanner(error.localizedDescription, isError: true)
+            return nil
+        }
+    }
+
+    public func importRecoveryKey(_ formatted: String) throws {
+        let key = try KeychainVault.importRecoveryKey(formatted)
+        try keychain.saveMasterKey(key)
+        isE2EEEnabled = true
+        try? database.setSetting(key: "e2ee_enabled", value: "1")
+        Task {
+            await transferEngine.updateEncryption(enabled: true, masterKey: key)
+        }
+        showBanner("Ключ восстановления успешно импортирован")
+    }
+
+    // MARK: - Cloud Thumbnails for Finder (NSFileProviderThumbnailing)
+
+    public func thumbnailURL(for fileID: String) -> URL {
+        let safeID = SafePathValidator.safeIdentifierComponent(fileID)
+        return paths.thumbnailsDirectory.appendingPathComponent("\(safeID).jpg", isDirectory: false)
+    }
+
+    /// Ensures a lightweight JPEG thumbnail exists in the shared App Group for Finder to display before download.
+    public func ensureThumbnail(forFileID fileID: String) async -> String? {
+        let dest = thumbnailURL(for: fileID)
+        if FileManager.default.fileExists(atPath: dest.path) {
+            return dest.path
+        }
+        guard let file = try? database.fetchFile(id: fileID),
+              !file.isEncrypted,
+              (file.isImage || file.isVideo || file.isPDF || file.resolvedUTType.conforms(to: .audio)),
+              let chunks = try? database.fetchChunks(fileID: fileID),
+              let first = chunks.first else {
+            return nil
+        }
+        if let thumbData = await tdlib.downloadMessageThumbnail(chatID: first.chatID, messageID: first.messageID) {
+            if (try? thumbData.write(to: dest, options: .atomic)) != nil {
+                return dest.path
+            }
+        }
+        return nil
+    }
+
+    /// Background prefetch of tiny Telegram thumbnails (5–25 KB) so Finder shows crisp covers immediately.
+    public func prefetchCloudThumbnails() {
+        let mediaFiles = (try? database.listFiles(category: .all, limit: 250)) ?? []
+        let candidates = mediaFiles.filter { file in
+            guard !file.isEncrypted else { return false }
+            guard file.isImage || file.isVideo || file.isPDF || file.resolvedUTType.conforms(to: .audio) else { return false }
+            if attemptedThumbnailIDs.contains(file.id) { return false }
+            return !FileManager.default.fileExists(atPath: thumbnailURL(for: file.id).path)
+        }
+        guard !candidates.isEmpty else { return }
+        for c in candidates { attemptedThumbnailIDs.insert(c.id) }
+
+        Task(priority: .background) { [weak self] in
+            guard let self else { return }
+            for file in candidates {
+                _ = await self.ensureThumbnail(forFileID: file.id)
+            }
+        }
+    }
+
+    // MARK: - File Provider IPC Server (App Group SQLite + Darwin Notifications)
+
+    private func startIPCServer() {
+        let server = AppGroupIPCServer(database: database, hostLockURL: paths.hostLockURL) { [weak self] request, progress in
+            guard let self else { return .error("Приложение недоступно.") }
+            return try await self.handleIPCRequest(request, reportProgress: progress)
+        }
+        server.start()
+        self.ipcServer = server
+    }
+
+    private func handleIPCRequest(
+        _ request: IPCRequest,
+        reportProgress: @escaping @Sendable (Int64, Int64) -> Void
+    ) async throws -> IPCMessage {
+        switch request {
+        case .ping:
+            let authed = await MainActor.run { self.isAuthenticated }
+            return .pong(isAuthenticated: authed)
+
+        case .fetchFile(let fileID, let destinationPath):
+            guard SafePathValidator.isPathInside(directory: paths.tempDirectory, candidatePath: destinationPath) else {
+                return .error("Отказано в доступе: путь назначения выходит за пределы временного каталога.")
+            }
+            let destURL = URL(fileURLWithPath: destinationPath)
+            let localURL = try await transferEngine.downloadFile(
+                fileID: fileID,
+                destinationURL: destURL,
+                priority: .finderImmediate,
+                onProgress: reportProgress
+            )
+            await MainActor.run { self.reloadStats() }
+            return .fileReady(filePath: localURL.path)
+
+        case .fetchThumbnail(let fileID):
+            let path = await ensureThumbnail(forFileID: fileID)
+            return .thumbnailReady(filePath: path)
+
+        case .uploadFile(let sourcePath, let parentFolderID, let fileName, let replacingFileID):
+            guard SafePathValidator.isPathInside(directory: paths.tempDirectory, candidatePath: sourcePath) else {
+                return .error("Отказано в доступе: исходный файл находится вне временного каталога IPC.")
+            }
+            let cleanName = SafePathValidator.sanitizeFileName(fileName, fallback: "File")
+            let record = try await transferEngine.uploadFile(
+                sourceURL: URL(fileURLWithPath: sourcePath),
+                folderID: parentFolderID,
+                overrideFileName: cleanName,
+                replacingFileID: replacingFileID,
+                keepVersionHistory: true,
+                priority: .finderImmediate,
+                onProgress: reportProgress
+            )
+            await MainActor.run { self.reloadStats() }
+            return .fileCreated(record)
+
+        case .createFolder(let name, let parentFolderID):
+            let cleanName = SafePathValidator.sanitizeFileName(name, fallback: "Folder")
+            let folder = try database.saveFolder(FolderRecord(name: cleanName, parentID: parentFolderID))
+            await registrar.signalChanges()
+            await manifestSync.schedulePushManifest()
+            await MainActor.run { self.reloadStats() }
+            return .folderCreated(folder)
+
+        case .renameItem(let itemID, let isFolder, let newName):
+            let cleanName = SafePathValidator.sanitizeFileName(newName, fallback: isFolder ? "Folder" : "File")
+            if isFolder {
+                _ = try database.renameFolder(id: itemID, newName: cleanName)
+            } else {
+                _ = try database.renameFile(id: itemID, newName: cleanName)
+            }
+            await registrar.signalChanges()
+            await manifestSync.schedulePushManifest()
+            return .ok
+
+        case .moveItem(let itemID, let isFolder, let newParentID):
+            if isFolder {
+                _ = try database.moveFolder(id: itemID, newParentID: newParentID)
+            } else {
+                _ = try database.moveFile(id: itemID, newFolderID: newParentID)
+            }
+            await registrar.signalChanges()
+            await manifestSync.schedulePushManifest()
+            return .ok
+
+        case .deleteItem(let itemID, let isFolder, let permanent):
+            if isFolder {
+                if permanent {
+                    let result = try database.permanentlyDeleteFolder(id: itemID)
+                    for fid in result.deletedFileIDs {
+                        await cacheManager.removeCachedFile(fileID: fid)
+                    }
+                    let grouped = Dictionary(grouping: result.unreferencedChunks, by: \.chatID)
+                    for (chatID, list) in grouped {
+                        try? await tdlib.deleteMessages(chatID: chatID, messageIDs: list.map(\.messageID))
+                    }
+                } else {
+                    try database.softDeleteFolder(id: itemID)
+                }
+            } else {
+                if permanent {
+                    let chunks = try database.permanentlyDeleteFileWithVersions(id: itemID)
+                    await cacheManager.removeCachedFile(fileID: itemID)
+                    let grouped = Dictionary(grouping: chunks, by: \.chatID)
+                    for (chatID, list) in grouped {
+                        try? await tdlib.deleteMessages(chatID: chatID, messageIDs: list.map(\.messageID))
+                    }
+                } else {
+                    try database.softDeleteFile(id: itemID)
+                }
+            }
+            await registrar.signalChanges()
+            await manifestSync.schedulePushManifest()
+            if isFolder {
+                await mirrorEngine.syncWithCloudFolderStates()
+            }
+            await MainActor.run { self.reloadDaemonState() }
+            return .ok
+
+        case .restoreItem(let itemID, let isFolder):
+            if isFolder {
+                try database.restoreFolder(id: itemID)
+            } else {
+                try database.restoreDeletedFile(id: itemID)
+            }
+            await registrar.signalChanges()
+            await manifestSync.schedulePushManifest()
+            if isFolder {
+                await mirrorEngine.syncWithCloudFolderStates()
+                await mirrorEngine.pullCloudUpdatesForAllTwoWayMirrors()
+            }
+            await MainActor.run { self.reloadDaemonState() }
+            return .ok
+        }
+    }
+
+    public func bringMainWindowToFront() {
+        NSApp.setActivationPolicy(.regular)
+        if let opener = mainWindowOpener {
+            opener()
+        } else {
+            NotificationCenter.default.post(name: Self.openMainWindowNotification, object: nil)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    // MARK: - Telemetry & Mirrors
+
+    public func reloadDaemonState() {
+        reloadStats()
+        reloadMirrors()
+    }
+
+    public func reloadStats() {
+        storageStats = (try? database.fetchStorageStats()) ?? storageStats
+    }
+
+    public func reloadMirrors() {
+        mirrorRules = (try? database.listMirrorRules()) ?? []
+        var stats: [String: DatabaseManager.FolderStats] = [:]
+        for rule in mirrorRules {
+            if let st = try? database.fetchFolderStats(folderID: rule.remoteFolderID) {
+                stats[rule.id] = st
+            }
+        }
+        mirrorFolderStats = stats
+
+        Task {
+            var runtimes: [String: MirrorRuntimeStatus] = [:]
+            for rule in mirrorRules {
+                runtimes[rule.id] = await mirrorEngine.runtimeStatus(for: rule.id)
+            }
+            self.mirrorRuntimeStatuses = runtimes
+        }
+    }
+
+    public struct CloudFolderChoice: Identifiable, Hashable, Sendable {
+        public let folder: FolderRecord
+        public let displayPath: String
+        public var id: String { folder.id }
+    }
+
+    public func listAvailableCloudFolders() -> [CloudFolderChoice] {
+        let all = (try? database.listAllActiveFolders()) ?? []
+        return all.map { folder in
+            let chain = (try? database.folderPath(for: folder.id)) ?? [folder]
+            let display = chain.map(\.name).joined(separator: " / ")
+            return CloudFolderChoice(folder: folder, displayPath: display)
+        }.sorted { $0.displayPath.localizedCaseInsensitiveCompare($1.displayPath) == .orderedAscending }
+    }
+
+    public func cloudFolderDisplayName(for folderID: String) -> String {
+        guard let chain = try? database.folderPath(for: folderID), !chain.isEmpty else {
+            return "Папка в облаке"
+        }
+        return chain.map(\.name).joined(separator: " / ")
+    }
+
+    public func addMirrorRule(
+        localURL: URL,
+        remoteFolderName: String,
+        existingRemoteFolderID: String? = nil,
+        syncMode: MirrorSyncMode = .twoWay,
+        keepHistory: Bool,
+        ignorePatterns: String? = nil
+    ) async {
+        do {
+            if let validationError = MirrorPathGuard.validateMirrorLocalURL(
+                localURL,
+                appRootDirectory: paths.rootDirectory,
+                existingMirrorPaths: mirrorRules.map(\.localPath)
+            ) {
+                showBanner(validationError.localizedDescription, isError: true)
+                return
+            }
+
+            try FileManager.default.createDirectory(at: localURL, withIntermediateDirectories: true)
+
+            let cleanFolderName = SafePathValidator.sanitizeFileName(remoteFolderName, fallback: "Mirror")
+            let targetFolder: FolderRecord
+            if let existingID = existingRemoteFolderID,
+               let found = try database.fetchFolder(id: existingID) {
+                targetFolder = found
+            } else {
+                targetFolder = try database.saveFolder(FolderRecord(name: cleanFolderName, parentID: nil))
+                await manifestSync.schedulePushManifest()
+            }
+
+            var rule = MirrorRuleRecord(
+                localPath: localURL.path,
+                remoteFolderID: targetFolder.id,
+                syncMode: syncMode,
+                keepHistory: keepHistory,
+                enabled: true
+            )
+            if let ignorePatterns, !ignorePatterns.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                rule.ignorePatterns = ignorePatterns
+            }
+            try database.saveMirrorRule(rule)
+            await registrar.signalChanges()
+            await mirrorEngine.startWatching(rule: rule)
+            await mirrorEngine.triggerInitialScan(for: rule)
+            reloadMirrors()
+            reloadStats()
+            showBanner("Зеркало для «\(localURL.lastPathComponent)» запущено")
+        } catch {
+            showBanner(error.localizedDescription, isError: true)
+        }
+    }
+
+    public func updateMirrorRule(_ rule: MirrorRuleRecord) async {
+        try? database.saveMirrorRule(rule)
+        if rule.enabled {
+            await mirrorEngine.startWatching(rule: rule)
+            if rule.syncMode == .twoWay {
+                await mirrorEngine.triggerInitialScan(for: rule)
+            }
+        } else {
+            await mirrorEngine.stopWatching(ruleID: rule.id)
+        }
+        reloadMirrors()
+    }
+
+    public func toggleMirrorRule(_ rule: MirrorRuleRecord) async {
+        var updated = rule
+        updated.enabled.toggle()
+        await updateMirrorRule(updated)
+    }
+
+    public func deleteMirrorRule(_ rule: MirrorRuleRecord) async {
+        await mirrorEngine.stopWatching(ruleID: rule.id)
+        try? database.deleteMirrorRule(id: rule.id)
+        reloadMirrors()
+    }
+
+    public func restoreMirrorCloudFolder(_ rule: MirrorRuleRecord) async {
+        do {
+            try database.restoreFolder(id: rule.remoteFolderID)
+            await registrar.signalChanges()
+            await manifestSync.schedulePushManifest()
+            await mirrorEngine.syncWithCloudFolderStates()
+            await mirrorEngine.triggerInitialScan(for: rule)
+            reloadDaemonState()
+            showBanner("Папка зеркала восстановлена из Корзины, синхронизация возобновлена")
+        } catch {
+            showBanner("Не удалось восстановить папку: \(error.localizedDescription)", isError: true)
+        }
+    }
+
+    public func revealMirrorCloudFolderInFinder(_ rule: MirrorRuleRecord) async {
+        await registrar.revealFolderInFinder(folderID: rule.remoteFolderID)
+    }
+
+    // MARK: - File Version Preview, Export & Restore
+
+    public func previewFileVersion(_ version: FileRecord) async {
+        do {
+            let safeName = SafePathValidator.sanitizeFileName(version.name, fallback: "File")
+            let safeID = SafePathValidator.safeIdentifierComponent(String(version.id.prefix(8)))
+            let tempURL = paths.tempDirectory.appendingPathComponent("preview-v\(version.versionNumber)-\(safeID)-\(safeName)")
+            let localURL = try await transferEngine.downloadFile(
+                fileID: version.id,
+                destinationURL: tempURL,
+                priority: .userInteractive
+            )
+            NSWorkspace.shared.open(localURL)
+        } catch {
+            showBanner("Не удалось открыть версию v\(version.versionNumber): \(error.localizedDescription)", isError: true)
+        }
+    }
+
+    public func exportFileVersion(_ version: FileRecord, to destURL: URL) async {
+        do {
+            _ = try await transferEngine.downloadFile(
+                fileID: version.id,
+                destinationURL: destURL,
+                priority: .userInteractive
+            )
+            NSWorkspace.shared.activateFileViewerSelecting([destURL])
+            showBanner("Копия версии v\(version.versionNumber) сохранена")
+        } catch {
+            showBanner("Ошибка сохранения копии: \(error.localizedDescription)", isError: true)
+        }
+    }
+
+    public func restoreFileVersion(_ version: FileRecord) async -> FileRecord? {
+        do {
+            guard let restored = try database.restoreFileVersion(versionID: version.id) else {
+                return nil
+            }
+            await registrar.signalChanges()
+            await manifestSync.schedulePushManifest()
+            await mirrorEngine.applyRestoredVersionToMirrors(file: restored)
+            reloadDaemonState()
+            showBanner("Версия v\(restored.versionNumber) файла «\(restored.name)» восстановлена")
+            return restored
+        } catch {
+            showBanner("Ошибка восстановления версии: \(error.localizedDescription)", isError: true)
+            return nil
+        }
+    }
+
+    private func handleMirroredFileUpload(localURL: URL, rule: MirrorRuleRecord, relativeSubpath: String) async -> FileRecord? {
+        let components = relativeSubpath.split(separator: "/").map(String.init)
+        var targetFolderID = rule.remoteFolderID
+        if components.count > 1 {
+            for dirName in components.dropLast() {
+                if let existing = (try? database.listFolders(parentID: targetFolderID))?.first(where: { $0.name == dirName }) {
+                    targetFolderID = existing.id
+                } else if let created = try? database.saveFolder(FolderRecord(name: dirName, parentID: targetFolderID)) {
+                    targetFolderID = created.id
+                }
+            }
+        }
+        let uploaded = try? await transferEngine.uploadFile(
+            sourceURL: localURL,
+            folderID: targetFolderID,
+            keepVersionHistory: rule.keepHistory,
+            skipIfUnchanged: true,
+            priority: .mirror
+        )
+        reloadDaemonState()
+        return uploaded
+    }
+
+    private func handleMirroredFileDownload(file: FileRecord, destinationURL: URL) async -> Bool {
+        do {
+            _ = try await transferEngine.downloadFile(
+                fileID: file.id,
+                destinationURL: destinationURL,
+                priority: .mirror
+            )
+            reloadStats()
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    // MARK: - Settings & System Integration
+
+    private func loadPersistedSettings() {
+        if let v = try? database.getSetting(key: "max_concurrent_chunks"), let i = Int(v) {
+            maxConcurrentChunks = i
+        }
+        if let v = try? database.getSetting(key: "max_cache_gb"), let d = Double(v) {
+            maxCacheGB = d
+        }
+        if let v = try? database.getSetting(key: "custom_chunk_limit_gb"), let d = Double(v) {
+            customChunkLimitGB = d
+        }
+        if let v = try? database.getSetting(key: "e2ee_enabled") {
+            isE2EEEnabled = (v == "1")
+        }
+        if let v = try? database.getSetting(key: "auto_check_updates") {
+            autoCheckUpdates = (v != "0")
+        }
+        if let v = try? database.getSetting(key: "auto_install_updates") {
+            autoInstallUpdates = (v == "1")
+        }
+    }
+
+    // MARK: - GitHub Releases Auto-Updater
+
+    public func setAutoCheckUpdates(_ enabled: Bool) {
+        autoCheckUpdates = enabled
+        try? database.setSetting(key: "auto_check_updates", value: enabled ? "1" : "0")
+        if !enabled {
+            autoInstallUpdates = false
+            try? database.setSetting(key: "auto_install_updates", value: "0")
+        }
+        Task {
+            if enabled {
+                await updater.startPeriodicChecks { [weak self] in
+                    await self?.checkForUpdates(manual: false)
+                }
+            } else {
+                await updater.stopPeriodicChecks()
+            }
+        }
+    }
+
+    public func setAutoInstallUpdates(_ enabled: Bool) {
+        autoInstallUpdates = enabled
+        try? database.setSetting(key: "auto_install_updates", value: enabled ? "1" : "0")
+        if enabled && !autoCheckUpdates {
+            setAutoCheckUpdates(true)
+        }
+    }
+
+    public func checkForUpdates(manual: Bool) async {
+        guard !updateState.isBusy else { return }
+        if manual {
+            updateState = .checking
+        }
+        let skipped = manual ? nil : (try? database.getSetting(key: "skipped_update_version"))
+        do {
+            if let found = try await updater.checkForUpdate(skippedVersion: skipped, ignoreCache: manual) {
+                updateState = .available(found)
+                await updater.postUpdateNotificationIfNeeded(for: found)
+
+                if manual {
+                    showUpdateSheet = true
+                } else if autoInstallUpdates,
+                          found.canAutoInstall,
+                          activeTransferCount == 0,
+                          await updater.canReplaceCurrentBundle {
+                    await installAvailableUpdate()
+                }
+            } else if manual {
+                updateState = .upToDate(lastChecked: Date())
+                showBanner("Установлена последняя версия Folded Cloud (\(config.appVersion))")
+            } else if case .idle = updateState {
+                updateState = .upToDate(lastChecked: Date())
+            }
+        } catch {
+            if manual {
+                updateState = .failed(error.localizedDescription)
+                showBanner("Не удалось проверить обновления: \(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
+    public func installAvailableUpdate() async {
+        guard let update = updateState.availableUpdate else { return }
+        guard !updateState.isBusy else { return }
+
+        guard update.canAutoInstall else {
+            NSWorkspace.shared.open(update.releasePageURL)
+            return
+        }
+
+        updateState = .downloading(update: update, progress: 0)
+        do {
+            let stagedApp = try await updater.downloadVerifyAndStageUpdate(
+                update,
+                onProgress: { [weak self] frac in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        self.updateState = .downloading(update: update, progress: frac)
+                    }
+                },
+                onStage: { [weak self] stage in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        if stage == "verifying" {
+                            self.updateState = .verifying(update: update)
+                        }
+                    }
+                }
+            )
+            updateState = .installing(update: update)
+            try await updater.launchSwapHelperAndPrepareQuit(stagedAppURL: stagedApp)
+            // Cleanly terminate so the swap helper replaces the bundle and relaunches the new version
+            NSApp.terminate(nil)
+        } catch {
+            updateState = .available(update)
+            showBanner(error.localizedDescription, isError: true)
+        }
+    }
+
+    public func skipAvailableUpdate() {
+        guard let update = updateState.availableUpdate else { return }
+        try? database.setSetting(key: "skipped_update_version", value: update.version.description)
+        updateState = .upToDate(lastChecked: Date())
+        showUpdateSheet = false
+    }
+
+    public func openUpdateFromNotification() {
+        selectedSettingsTab = .general
+        if updateState.availableUpdate != nil {
+            showUpdateSheet = true
+        }
+        bringMainWindowToFront()
+    }
+
+    public func savePerformanceSettings() async {
+        try? database.setSetting(key: "max_concurrent_chunks", value: String(maxConcurrentChunks))
+        try? database.setSetting(key: "max_cache_gb", value: String(maxCacheGB))
+        try? database.setSetting(key: "custom_chunk_limit_gb", value: String(customChunkLimitGB))
+
+        await cacheManager.updateMaxCacheBytes(Int64(maxCacheGB * 1024 * 1024 * 1024))
+        await transferEngine.configure(
+            storageChatID: storageChatID,
+            isPremium: userProfile?.isPremium ?? false,
+            maxConcurrentChunks: maxConcurrentChunks,
+            customChunkLimitGB: customChunkLimitGB,
+            encryptionEnabled: isE2EEEnabled,
+            masterKey: try? keychain.loadMasterKey()
+        )
+    }
+
+    public func resetSettingsToDefaults() async {
+        maxConcurrentChunks = 3
+        maxCacheGB = 10.0
+        customChunkLimitGB = (userProfile?.isPremium == true) ? 3.9 : 1.9
+        await savePerformanceSettings()
+        showBanner("Настройки сброшены по умолчанию")
+    }
+
+    public func clearLocalCache() async {
+        try? await cacheManager.clearAllCache()
+        reloadStats()
+        showBanner("Локальный кэш очищен")
+    }
+
+    public func syncNow() async {
+        isSyncingManifest = true
+        defer { isSyncingManifest = false }
+        await refreshStorageHubHealth()
+        if storageHubHealth.isInaccessible {
+            showBanner("Канал хранилища удалён или недоступен. Выйдите из аккаунта и выберите новое хранилище при входе.", isError: true)
+            return
+        }
+        do {
+            // Pull FIRST so a fresh/empty local DB NEVER overwrites an existing remote manifest!
+            _ = try? await manifestSync.pullManifest()
+            await manifestSync.crawlExternalDocumentsOnce()
+            await mirrorEngine.pullCloudUpdatesForAllTwoWayMirrors()
+
+            let snap = try database.exportFullSnapshot()
+            if !snap.files.isEmpty || !snap.folders.isEmpty || !snap.notes.isEmpty {
+                try await manifestSync.pushManifestNow()
+            }
+
+            await registrar.signalChanges()
+            reloadDaemonState()
+            prefetchCloudThumbnails()
+            showBanner("Синхронизация завершена")
+        } catch {
+            showBanner(error.localizedDescription, isError: true)
+        }
+    }
+
+    public func revealInFinder() async {
+        await registrar.revealInFinder()
+    }
+
+    public func reregisterFileProvider() async {
+        do {
+            try await registrar.resetAndRegisterDomain()
+            await refreshFileProviderStatus()
+            if fileProviderStatus == .enabled {
+                await registrar.signalChanges()
+                showBanner("Диск Folded Cloud переподключён в Finder")
+            } else {
+                showBanner("Включите расширение Folded Cloud в Системных настройках")
+            }
+        } catch {
+            showBanner("Ошибка подключения диска: \(error.localizedDescription)", isError: true)
+        }
+    }
+
+    public func refreshAutostartState() {
+        let status = SMAppService.mainApp.status
+        autostartEnabled = (status == .enabled)
+        autostartRequiresApproval = (status == .requiresApproval)
+    }
+
+    public func setAutostart(_ enabled: Bool) {
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            refreshAutostartState()
+            if enabled && autostartRequiresApproval {
+                showBanner("Подтвердите автозапуск Folded Cloud в Системных настройках → Объекты входа")
+            }
+        } catch {
+            refreshAutostartState()
+            showBanner("Автозапуск: \(error.localizedDescription)", isError: true)
+        }
+    }
+
+    public func showBanner(_ message: String, isError: Bool = false) {
+        bannerMessage = message
+        bannerIsError = isError
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            if self?.bannerMessage == message {
+                self?.bannerMessage = nil
+            }
+        }
+    }
+}

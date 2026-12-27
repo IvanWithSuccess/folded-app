@@ -1,0 +1,45 @@
+name: "🐛 Сообщить об ошибке"
+description: "Помогите улучшить Folded Cloud — опишите баг и шаги для воспроизведения"
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: "Что произошло?"
+      description: "Краткое и понятное описание проблемы."
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: "Шаги для воспроизведения"
+      placeholder: |
+        1. Открыть Folded Cloud в Finder...
+        2. Перетащить файл...
+        3. Происходит ошибка...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: "Версия Folded Cloud и macOS"
+      placeholder: "например, Folded Cloud 2.0.0, macOS 15.2 (Apple M3)"
+    validations:
+      required: true
+  - type: dropdown
+    id: storage
+    attributes:
+      label: "Точка хранения в Telegram"
+      options:
+        - "Приватный канал"
+        - "Избранное (Saved Messages)"
+        - "Не применимо (до входа)"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: "Логи / скриншоты (без личных данных и ключей!)"
+      render: shell
+

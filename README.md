@@ -1,110 +1,121 @@
-# 📂 Folded Cloud
+<div align="center">
+  <img src="docs/assets/logo.png" alt="Folded Cloud Logo" width="112" height="112" />
+  <h1>Folded Cloud</h1>
+  <p><strong>Нативный виртуальный облачный диск в Finder для macOS на базе Telegram</strong></p>
+  <p>Swift 6 · Apple File Provider · TDLib · AES-256-GCM E2EE · Двусторонние зеркала · Формальная верификация Lean 4</p>
 
-[![Tauri](https://img.shields.io/badge/Tauri-v2-FFC107?logo=tauri&logoColor=white)](https://tauri.app/)
-[![Rust](https://img.shields.io/badge/Rust-1.75%2B-000000?logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)](https://react.dev/)
-[![License](https://img.shields.io/badge/License-PolyForm_Shield-orange.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-macOS-blue?logo=apple&logoColor=white)](#)
-
-**Folded Cloud** is a high-performance native macOS application that turns your Telegram accounts into a unified, distributed cluster of unlimited cloud storage with deep operating system integration.
-
-The app allows you to mount your storage as a virtual network drive, providing instant read/write access to files and media streams directly through the native macOS Finder, without requiring you to pre-download files to your local machine.
-
----
-
-## ⚙️ How It Works
-
-The system is built on the principles of local metadata indexing and on-demand data streaming:
-
-### 1. Intelligent Chunking
-When uploading a file to the cloud, the app automatically splits it into optimized segments (up to 1.9 GB for regular accounts, and up to 3.9 GB for Telegram Premium). This bypasses Telegram's message size limit and ensures robust transfer of files of any size.
-
-### 2. Local Meta-Index (SQLite)
-Your entire directory structure, folders, and links between files and Telegram messages are cached locally in a SQLite database. Finding, sorting, and browsing your files is instantaneous since it requires no constant requests to the Telegram API.
-
-### 3. Virtual Drive & Streaming (WebDAV Bridge)
-An embedded WebDAV server emulates a network file system. When you play a video or open a document in Finder:
-* The OS sends standard HTTP Range requests to the local bridge.
-* The bridge maps the requested byte offsets to specific Telegram messages and chunks.
-* The MTProto client requests the precise range directly from Telegram servers.
-* Data streams on-the-fly, allowing you to play 4K video or skip around media instantly without downloading the whole file.
+  <p>
+    <a href="https://ivanwithsuccess.github.io/folded-app/">
+      <img src="https://img.shields.io/badge/Website%20%26%20Guide-GitHub%20Pages-0A84FF?style=for-the-badge&logo=safari&logoColor=white" alt="Website & Guide" />
+    </a>
+    <a href="https://github.com/IvanWithSuccess/folded-app/releases/latest">
+      <img src="https://img.shields.io/github/v/release/IvanWithSuccess/folded-app?style=for-the-badge&logo=apple&label=Download%20macOS&color=0A84FF" alt="Latest Release" />
+    </a>
+    <a href="https://github.com/IvanWithSuccess/folded-app/actions/workflows/ci.yml">
+      <img src="https://img.shields.io/github/actions/workflow/status/IvanWithSuccess/folded-app/ci.yml?branch=swift-macos&style=for-the-badge&logo=githubactions&label=CI" alt="CI Status" />
+    </a>
+    <img src="https://img.shields.io/badge/Swift-6.0-F05138?style=for-the-badge&logo=swift&logoColor=white" alt="Swift 6" />
+    <img src="https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-111111?style=for-the-badge&logo=apple&logoColor=white" alt="macOS 14+" />
+    <img src="https://img.shields.io/badge/Lean%204-58%20Proofs%20Verified-2EA043?style=for-the-badge" alt="Lean 4 Verified" />
+    <a href="LICENSE">
+      <img src="https://img.shields.io/badge/License-PolyForm%20Shield-orange?style=for-the-badge" alt="License" />
+    </a>
+  </p>
+</div>
 
 ---
 
-## 🌟 Key Features
+**Folded Cloud** превращает ваш личный аккаунт Telegram в нативный облачный диск прямо в **Finder** (в разделе «Места», рядом с iCloud Drive и Google Drive). Без лишних окон и отдельных браузеров файлов — всё взаимодействие происходит через стандартный Finder, а лёгкий агент тихо работает в строке меню macOS.
 
-* **🚀 Multi-account Cluster**: Merge multiple Telegram accounts into a single storage array. Each account acts as an independent storage node.
-* **📤 WebDAV R/W Integration**: Mount the cloud as a local network drive with full read and write capabilities, allowing you to drag-and-drop files directly in Finder to upload them.
-* **📡 On-Demand Streaming**: Play media, open documents, and view images without downloading them to your local disk first.
-* **🔄 Autonomous Background Crawler**: A background worker scans your selected chats and "Saved Messages" to index newly found files automatically.
-* **📝 Cloud Notes**: Text editor with file attachment support, storing notes directly on Telegram.
-* **🖥️ System Tray Integration**: Runs as a background daemon, keeping the WebDAV bridge active even when the main app window is closed.
+## Возможности
 
----
-
-## 🛠️ Tech Stack
-
-### Rust (Backend / Core Engine)
-* **Tauri v2**: Lightweight and secure Electron alternative for the user interface and native OS integration.
-* **Grammers**: High-performance asynchronous MTProto client for low-level interaction with Telegram servers.
-* **SQLx + SQLite**: Secure and reliable local metadata storage with support for transactions and database migrations.
-* **Axum**: Lightweight web framework implementing the local WebDAV server.
-
-### TypeScript / React (Frontend)
-* **React 18** + **Vite**: Ultra-fast UI build and reactive component updates.
-* **Tailwind CSS 4**: Modern styling system utilizing design tokens and CSS variables.
-* **Zustand**: Simple, lightweight state management.
-* **Lucide React**: Clean and modern developer-friendly icons.
+| Модуль | Что делает |
+|---|---|
+| **Диск в Finder (`Apple File Provider`)** | Файлы и папки отображаются нативно в Finder, скачиваются по требованию, поддерживают Quick Look, миниатюры до скачивания, Корзину и баннер статуса офлайн (как Google Drive). |
+| **Сквозное шифрование (E2EE)** | Потоковое поблочное шифрование **AES-256-GCM** (`CryptoKit`) на MacBook до отправки в Telegram. Мастер-ключ хранится в macOS Keychain с защитой Touch ID и экспортом Recovery Key. |
+| **Без ограничений на размер файла** | Автоматическая потоковая нарезка (`StreamChunker`, O(1) RAM) с поддержкой стандартных аккаунтов (до 1.9 ГБ/часть) и Telegram Premium (до 3.9 ГБ/часть). |
+| **Двусторонние зеркала (`Mac ↔ Облако`)** | Синхронизация выбранных папок Mac с облаком в обе стороны (включая обратные зеркала *«Из облака на Mac»* для работы с нескольких компьютеров), сверка по SHA-256, защита от потери правок (конфликт-копии) и **история версий**. |
+| **Безопасность канала хранения** | Поддерживаются только «Избранное» или личные закрытые каналы, где вы создатель и единственный участник (`memberCount == 1`). В реальном времени отслеживается удаление канала, появление публичной ссылки или посторонних подписчиков. |
+| **Обратная совместимость v1 → v2** | Автоматический импорт и миграция старых манифестов Folded v1 (`#folded_manifest` / `manifest.json`) в актуальный сжатый формат v2 без повторной загрузки файлов. |
+| **Автообновления с GitHub Releases** | Фоновая проверка релизов, нативные уведомления macOS и безопасное автообновление в один клик с обязательной проверкой **SHA-256** по `SHA256SUMS.txt` и откатом при ошибке. |
 
 ---
 
-## 🚀 Installation & Setup
+## Архитектура
 
-### System Requirements
-* **Rust**: `rustc` and `cargo` version 1.75 or higher.
-* **Node.js**: Version 18.0 or higher.
-* **OS**: macOS 12+ (tested on both Apple Silicon and Intel).
+```mermaid
+flowchart LR
+    Finder["macOS Finder & Quick Look"] <--> FP["FoldedFileProvider.appex<br/>(Sandboxed Extension)"]
+    FP <--> IPC["AppGroupIPC<br/>(SQLite WAL + Darwin Notify + flock)"]
+    IPC <--> Host["Folded Cloud.app<br/>(Menu Bar Agent)"]
+    Host <--> Mirror["MirrorEngine<br/>(FSEvents + SHA-256 3-way)"]
+    Host <--> Crypto["CryptoEngine & StreamChunker<br/>(AES-256-GCM + Keychain)"]
+    Host <--> TDLib["TDLib 1.8.71<br/>(MTProto)"]
+    TDLib <--> TG["Telegram Cloud<br/>(Private Channel / Saved Messages)"]
+    Host -. "SHA-256 Verified" .-> GH["GitHub Releases<br/>(Auto-Updater)"]
+```
 
-### Step-by-Step Guide
+### Структура проекта
 
-1. **Clone the repository**:
-   ```bash
-   git clone https://github.com/IvanWithSuccess/folded-app.git
-   cd folded-app
-   ```
-
-2. **Install dependencies**:
-   ```bash
-   npm install
-   ```
-
-3. **Run in development mode**:
-   ```bash
-   npx tauri dev
-   ```
-
-4. **Build the production release**:
-   ```bash
-   npx tauri build
-   ```
-   *The built `.dmg` or `.app` bundle will be located in the `src-tauri/target/release/bundle/` directory.*
+- [`Packages/FoldedCore`](Packages/FoldedCore) — ядро на Swift 6: `GRDB` SQLite WAL + FTS5, `CryptoEngine` (`FLDE` v1), `KeychainVault`, `StreamChunker`, `ManifestCodec` (v1→v2 + защита от zip-бомб), `MirrorReconciler`, `StorageHubPolicy`, `SafePathValidator`, `ReleaseUpdatePolicy`, `AppGroupIPC`.
+- [`Sources/FoldedCloud`](Sources/FoldedCloud) — Menu Bar агент macOS (`Direct Distribution`): `TDLibService`, `TransferEngine`, `ManifestSyncService`, `MirrorEngine`, `CacheManager`, `AppUpdaterService`, SwiftUI-окно входа, онбординга и настроек.
+- [`Sources/FoldedFileProvider`](Sources/FoldedFileProvider) — sandboxed `NSFileProviderReplicatedExtension` для Finder.
+- [`Sources/FoldedQuickLook`](Sources/FoldedQuickLook) — sandboxed `QLThumbnailProvider` для быстрых превью.
+- [`FormalVerification`](FormalVerification) — **58 машинно-проверенных теорем на Lean 4** (`0 sorry`, `0` кастомных аксиом), доказывающих корректность нарезки чанков, шифрования, дерева папок, версионирования, миграции v1→v2, двусторонних зеркал, liveness-проверки `flock` и политики приватности канала.
 
 ---
 
-## 🔒 Security & Privacy
+## Установка
 
-Privacy was a core design priority:
-* **No Middlemen**: All API requests and file chunks go directly between your device and Telegram's servers. No third-party trackers or telemetry.
-* **Local Session Storage**: Auth sessions (`~/.folded/sessions/`) and your SQLite index database (`~/.folded/metadata_db.sqlite`) are stored entirely on your local machine, secured by OS file permissions.
-* **Session Encryption**: Authentication credentials and MTProto keys are fully protected by Telegram's native cryptographic protocols.
+### Готовая сборка (рекомендуется)
+
+1. Откройте [последний релиз на GitHub](https://github.com/IvanWithSuccess/folded-app/releases/latest) и скачайте **`FoldedCloud-<версия>-macos-arm64.dmg`**.
+2. Перетащите **Folded Cloud** в папку **Программы (`/Applications`)** и запустите приложение.
+3. Войдите в Telegram (по QR-коду или номеру телефона) и выберите точку хранения (новый приватный канал, существующий закрытый канал или «Избранное»).
+4. Включите расширение в **Системные настройки → Основные → Объекты входа и расширения → File Providers → Folded Cloud**.
+
+> При выходе новых версий Folded Cloud сам пришлёт системное уведомление macOS и предложит обновиться (либо обновится автоматически, если включено автообновление в **Настройки → Основные**).
 
 ---
 
-## 📄 License
+## Сборка из исходников
 
-This project is licensed under the PolyForm Shield License 1.0.0. 
+### Требования
+- macOS 14.0+ (Apple Silicon)
+- Xcode 16+ (Swift 6)
+- [XcodeGen](https://github.com/yonaskolb/XcodeGen): `brew install xcodegen`
+- *(Опционально, для проверки доказательств)* Lean 4 (`elan`): `brew install elan-init`
 
-Under this license, you are free to use, copy, modify, and distribute the software for any purpose **except** for creating a product or service that competes with Folded Cloud or any other product/service provided by the copyright holder (**IvanSuccess**).
+### Быстрый старт
 
-For the full terms, please see the [LICENSE](file:///Users/ivan/.gemini/antigravity/scratch/folded-app/LICENSE) file.
+```bash
+# 1. Настройте Telegram API ключи (my.telegram.org) и Apple Team ID
+cp Config/Secrets.xcconfig.template Config/Secrets.xcconfig
 
+# 2. Сгенерируйте Xcode-проект
+xcodegen generate
+
+# 3. Запустите все unit-, сценарные и adversarial security-тесты ядра
+swift test --package-path Packages/FoldedCore
+
+# 4. (Опционально) Проверьте все 58 формальных доказательств Lean 4
+(cd FormalVerification && lake build)
+
+# 5. Откройте проект в Xcode и нажмите ⌘R
+open FoldedCloud.xcodeproj
+```
+
+---
+
+## Безопасность и верификация
+
+- **Локальное шифрование:** все новые файлы (при включённом E2EE) шифруются AES-256-GCM с уникальной солью на файл и ключами чанков через HKDF-SHA256.
+- **Изоляция путей и защита от атак:** все имена, ID, пути IPC и облачные подпути зеркал проходят проверку `SafePathValidator` и `MirrorPathGuard` (защита от path traversal `..`, symlink-эксфильтрации, бесконечных циклов зеркалирования, zlib zip-бомб и SQL/FTS5-инъекций).
+- **Проверка обновлений:** автообновление загружает артефакты только с доверенных HTTPS-доменов GitHub и прерывает установку при малейшем несовпадении SHA-256 или `CFBundleIdentifier`.
+- **Выпуск релизов:** см. руководство [docs/RELEASING.md](docs/RELEASING.md) и историю изменений [CHANGELOG.md](CHANGELOG.md).
+
+---
+
+## Лицензия
+
+Проект распространяется по лицензии **PolyForm Shield 1.0.0** — подробности в файле [LICENSE](LICENSE).

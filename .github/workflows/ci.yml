@@ -1,0 +1,88 @@
+name: CI · Build, Test & Formal Proofs
+
+on:
+  push:
+    branches:
+      - swift-macos
+      - main
+  pull_request:
+    branches:
+      - swift-macos
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lean-proofs:
+    name: Formal Verification (Lean 4)
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install elan & Lean 4 toolchain
+        run: |
+          curl https://elan.lean-lang.org/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build & verify all Lean 4 theorems
+        working-directory: FormalVerification
+        run: |
+          lake build
+          if grep -rn "sorry\|axiom " FoldedProofs FoldedProofs.lean; then
+            echo "::error::Found forbidden sorry or custom axiom in Lean proofs!"
+            exit 1
+          fi
+
+  core-tests:
+    name: FoldedCore Unit & Security Tests
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run FoldedCore test suite (happy + adversarial)
+        run: swift test --package-path Packages/FoldedCore
+
+  app-build-and-tests:
+    name: macOS App Build & Tests
+    needs: [core-tests]
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Run FoldedCloudTests
+        run: |
+          xcodebuild \
+            -project FoldedCloud.xcodeproj \
+            -scheme FoldedCloud \
+            -configuration Debug \
+            -destination 'platform=macOS,arch=arm64' \
+            -only-testing:FoldedCloudTests \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            test
+
+      - name: Verify Release build (all targets)
+        run: |
+          xcodebuild \
+            -project FoldedCloud.xcodeproj \
+            -scheme FoldedCloud \
+            -configuration Release \
+            -destination 'platform=macOS,arch=arm64' \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+

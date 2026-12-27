@@ -1,0 +1,135 @@
+name: FoldedCloud
+options:
+  bundleIdPrefix: com.folded.cloud
+  deploymentTarget:
+    macOS: "14.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+  defaultConfig: Debug
+
+configFiles:
+  Debug: Config/Base.xcconfig
+  Release: Config/Base.xcconfig
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    MARKETING_VERSION: "2.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_HARDENED_RUNTIME: YES
+    CODE_SIGN_STYLE: Automatic
+
+packages:
+  FoldedCore:
+    path: Packages/FoldedCore
+  TDLibKit:
+    url: https://github.com/Swiftgram/TDLibKit.git
+    exactVersion: 1.5.2-tdlib-1.8.71-f10611ee
+  GRDB:
+    url: https://github.com/groue/GRDB.swift.git
+    from: 7.0.0
+
+targets:
+  FoldedCloud:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/FoldedCloud
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.folded.cloud
+        PRODUCT_NAME: "Folded Cloud"
+        INFOPLIST_FILE: Sources/FoldedCloud/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Entitlements/FoldedCloud.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/../Frameworks"
+    dependencies:
+      - package: FoldedCore
+      - package: TDLibKit
+      - package: GRDB
+        product: GRDB
+      - target: FoldedFileProvider
+        embed: true
+        codeSign: true
+      - target: FoldedQuickLook
+        embed: true
+        codeSign: true
+
+  FoldedFileProvider:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: Sources/FoldedFileProvider
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.folded.cloud.FileProvider
+        PRODUCT_NAME: FoldedFileProvider
+        INFOPLIST_FILE: Sources/FoldedFileProvider/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Entitlements/FoldedFileProvider.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/../../../../Frameworks"
+    dependencies:
+      - package: FoldedCore
+      - package: GRDB
+        product: GRDB
+
+  FoldedQuickLook:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: Sources/FoldedQuickLook
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.folded.cloud.QuickLook
+        PRODUCT_NAME: FoldedQuickLook
+        INFOPLIST_FILE: Sources/FoldedQuickLook/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Entitlements/FoldedQuickLook.entitlements
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/../../../../Frameworks"
+    dependencies:
+      - package: FoldedCore
+      - package: GRDB
+        product: GRDB
+
+  FoldedCloudTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/FoldedCloudTests
+      - path: Sources/FoldedCloud/Services/CacheManager.swift
+      - path: Sources/FoldedCloud/Services/MirrorEngine.swift
+      - path: Sources/FoldedFileProvider/FileProviderItem.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.folded.cloud.tests
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - package: FoldedCore
+      - package: GRDB
+        product: GRDB
+
+schemes:
+  FoldedCloud:
+    build:
+      targets:
+        FoldedCloud: all
+        FoldedFileProvider: all
+        FoldedQuickLook: all
+        FoldedCloudTests: [test]
+    test:
+      config: Debug
+      targets:
+        - FoldedCloudTests
+    run:
+      config: Debug
+    archive:
+      config: Release
+

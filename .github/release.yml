@@ -1,0 +1,26 @@
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+    authors:
+      - dependabot
+  categories:
+    - title: "✨ Новые возможности"
+      labels:
+        - enhancement
+        - feature
+    - title: "🔒 Безопасность и верификация"
+      labels:
+        - security
+    - title: "🐛 Исправления"
+      labels:
+        - bug
+        - fix
+    - title: "⚡ Оптимизация и архитектура"
+      labels:
+        - performance
+        - refactor
+    - title: "📦 Прочие изменения"
+      labels:
+        - "*"
+
