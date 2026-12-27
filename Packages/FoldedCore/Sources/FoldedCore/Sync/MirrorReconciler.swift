@@ -40,9 +40,20 @@ public enum MirrorReconciler {
             return .inSync
 
         case (nil, true):
-            // File exists only in cloud: download in two-way mode, ignore in upload-only mode.
-            // (Non-destructive sync: local deletions are NEVER propagated to cloud!)
-            return syncMode == .twoWay ? .downloadCloud : .inSync
+            // File exists only in cloud:
+            // - In `.uploadOnly`, never write to local disk.
+            // - In `.twoWay`, preserve non-destructive policy (NEVER delete cloud copy), AND do NOT
+            //   resurrect a file that this Mac already synced and the user intentionally deleted locally!
+            //   Only download if the file is genuinely new to this Mac (`lastSyncedSHA == nil`)
+            //   or was updated to a newer version in the cloud (`cloudSHA != lastSyncedSHA`).
+            guard syncMode == .twoWay else { return .inSync }
+            if let base = lastSyncedSHA?.lowercased(), !base.isEmpty {
+                if let cSHA = cloudSHA?.lowercased(), !cSHA.isEmpty {
+                    return cSHA == base ? .inSync : .downloadCloud
+                }
+                return .inSync
+            }
+            return .downloadCloud
 
         case (.some, false):
             // File exists only locally: upload to cloud.

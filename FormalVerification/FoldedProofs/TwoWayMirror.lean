@@ -60,8 +60,14 @@ def decide
   | none, false => .inSync
   | none, true =>
       match mode with
-      | .twoWay => .downloadCloud
       | .uploadOnly => .inSync
+      | .twoWay =>
+          match lastSyncedSHA with
+          | some base =>
+              match cloudSHA with
+              | some cSHA => if cSHA == base then .inSync else .downloadCloud
+              | none => .inSync
+          | none => .downloadCloud
   | some _, false => .uploadLocal
   | some lSHA, true =>
       match cloudSHA with
@@ -166,14 +172,24 @@ theorem decide_true_conflict_preserves_both
   have hcb : (cSHA != base) = true := by simp [bne, beq_false_of_ne hcDiff]
   simp [decide, hlc, hlb, hcb]
 
-/-- Theorem 7 (Local Deletion Safety):
-    When a file is deleted locally (`localSHA = none`) while still in cloud, `twoWay` restores it
-    from cloud and `uploadOnly` leaves the cloud copy untouched (never deletes). -/
-theorem decide_local_deletion_preserves_cloud
-    (c base : Option String) :
-    decide .twoWay none true c base = .downloadCloud ∧
-    decide .uploadOnly none true c base = .inSync := by
-  exact ⟨rfl, rfl⟩
+/-- Theorem 7 (Local Deletion Non-Resurrection & Cloud Preservation):
+    When a previously synced file (`lastSyncedSHA = some sha`) is deleted locally (`localSHA = none`)
+    while the cloud still holds the exact same version (`cloudSHA = some sha`), BOTH modes return
+    `.inSync` — preserving the cloud copy (non-destructive) AND never resurrecting the deleted file locally! -/
+theorem decide_local_deletion_not_resurrected
+    (mode : SyncMode) (sha : String) :
+    decide mode none true (some sha) (some sha) = .inSync := by
+  cases mode <;> simp [decide]
+
+/-- Theorem 8 (New Cloud File & Post-Delete Cloud Update Download):
+    In `.twoWay` mode, a genuinely new cloud file (`lastSyncedSHA = none`) OR a cloud file updated
+    on another Mac (`cSHA ≠ base`) after local deletion still downloads cleanly via `.downloadCloud`. -/
+theorem decide_new_or_updated_cloud_downloads
+    (cSHA base : String) (hDiff : cSHA ≠ base) :
+    decide .twoWay none true (some cSHA) none = .downloadCloud ∧
+    decide .twoWay none true (some cSHA) (some base) = .downloadCloud := by
+  have hne : (cSHA == base) = false := beq_false_of_ne hDiff
+  exact ⟨rfl, by simp [decide, hne]⟩
 
 end FoldedProofs.TwoWayMirror
 

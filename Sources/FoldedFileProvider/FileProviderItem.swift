@@ -46,6 +46,9 @@ final class FileProviderItem: NSObject, NSFileProviderItem, @unchecked Sendable 
     let contentModificationDate: Date?
     let capabilities: NSFileProviderItemCapabilities
     let itemVersion: NSFileProviderItemVersion
+    var contentPolicy: NSFileProviderContentPolicy {
+        contentType == .folder ? .inherited : .downloadLazilyAndEvictOnRemoteUpdate
+    }
 
     init(folder: FolderRecord) {
         self.itemIdentifier = FPItemID.folder(folder.id)
@@ -61,7 +64,7 @@ final class FileProviderItem: NSObject, NSFileProviderItem, @unchecked Sendable 
         self.documentSize = nil
         self.creationDate = Date(timeIntervalSince1970: TimeInterval(folder.createdAt))
         self.contentModificationDate = Date(timeIntervalSince1970: TimeInterval(folder.updatedAt))
-        self.capabilities = [.allowsReading, .allowsAddingSubItems, .allowsContentEnumerating, .allowsRenaming, .allowsReparenting, .allowsTrashing, .allowsDeleting]
+        self.capabilities = [.allowsReading, .allowsAddingSubItems, .allowsContentEnumerating, .allowsRenaming, .allowsReparenting, .allowsTrashing, .allowsDeleting, .allowsEvicting]
         let metaVer = Data("v:\(folder.updatedAt):\(folder.changeSeq)".utf8)
         self.itemVersion = NSFileProviderItemVersion(contentVersion: metaVer, metadataVersion: metaVer)
         super.init()

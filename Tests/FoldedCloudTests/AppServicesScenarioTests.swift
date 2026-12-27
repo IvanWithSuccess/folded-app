@@ -225,13 +225,13 @@ struct AppServicesScenarioTests {
         #expect(FileManager.default.fileExists(atPath: localSpecURL.path))
         #expect(try Data(contentsOf: localSpecURL) == v1Bytes)
 
-        // 2. Non-destructive delete: deleting locally MUST NOT delete cloud file; next two-way reconcile restores it!
+        // 2. Non-destructive local delete: deleting locally MUST NOT delete cloud file AND MUST NOT resurrect the deleted copy while cloud is unchanged!
         try FileManager.default.removeItem(at: localSpecURL)
         #expect(try db.fetchFile(id: cloudFileV1.id)?.deletedAt == nil)
         await engine.reconcileRule(rule)
-        #expect(try Data(contentsOf: localSpecURL) == v1Bytes)
+        #expect(FileManager.default.fileExists(atPath: localSpecURL.path) == false)
 
-        // 3. Fast-forward Cloud -> Mac (Mac #2 pushed v2 to cloud while Mac #1 did not edit)
+        // 3. Fast-forward Cloud -> Mac (Mac #2 pushed v2 to cloud -> genuinely newer cloud version downloads cleanly!)
         let v2Bytes = Data("Spec version 2 edited on Mac #2".utf8)
         let v2Temp = dir.appendingPathComponent("seed-v2.txt")
         try v2Bytes.write(to: v2Temp)

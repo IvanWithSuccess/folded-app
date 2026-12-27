@@ -447,9 +447,15 @@ struct SyncAndIPCScenarioTests {
     func testMirrorReconcilerDecisionMatrixAndSubtreeQueries() throws {
         // 1. Both absent -> inSync
         #expect(MirrorReconciler.decide(syncMode: .twoWay, localSHA: nil, cloudExists: false, cloudSHA: nil, lastSyncedSHA: nil) == .inSync)
-        // 2. Cloud only -> download in twoWay, ignore in uploadOnly (never deletes cloud!)
-        #expect(MirrorReconciler.decide(syncMode: .twoWay, localSHA: nil, cloudExists: true, cloudSHA: "aaa", lastSyncedSHA: "aaa") == .downloadCloud)
+        // 2. Cloud only:
+        //    - Brand new cloud file (never synced to this Mac, lastSyncedSHA == nil) -> download in twoWay, ignore in uploadOnly
+        #expect(MirrorReconciler.decide(syncMode: .twoWay, localSHA: nil, cloudExists: true, cloudSHA: "aaa", lastSyncedSHA: nil) == .downloadCloud)
+        #expect(MirrorReconciler.decide(syncMode: .uploadOnly, localSHA: nil, cloudExists: true, cloudSHA: "aaa", lastSyncedSHA: nil) == .inSync)
+        //    - Previously synced file deleted locally (cloud unchanged: cloudSHA == lastSyncedSHA) -> inSync (preserves cloud, does NOT resurrect locally!)
+        #expect(MirrorReconciler.decide(syncMode: .twoWay, localSHA: nil, cloudExists: true, cloudSHA: "aaa", lastSyncedSHA: "aaa") == .inSync)
         #expect(MirrorReconciler.decide(syncMode: .uploadOnly, localSHA: nil, cloudExists: true, cloudSHA: "aaa", lastSyncedSHA: "aaa") == .inSync)
+        //    - Previously synced file deleted locally, THEN updated in cloud by another Mac (cloudSHA != lastSyncedSHA) -> download new version!
+        #expect(MirrorReconciler.decide(syncMode: .twoWay, localSHA: nil, cloudExists: true, cloudSHA: "bbb", lastSyncedSHA: "aaa") == .downloadCloud)
         // 3. Local only -> upload in both modes
         #expect(MirrorReconciler.decide(syncMode: .twoWay, localSHA: "aaa", cloudExists: false, cloudSHA: nil, lastSyncedSHA: nil) == .uploadLocal)
         #expect(MirrorReconciler.decide(syncMode: .uploadOnly, localSHA: "aaa", cloudExists: false, cloudSHA: nil, lastSyncedSHA: nil) == .uploadLocal)

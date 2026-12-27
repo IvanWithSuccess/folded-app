@@ -6,6 +6,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 ## [2.0.3] — 2026-12-27
 
 ### Fixed
+- **Finder Drive Random Disconnect After Reopening Settings:** Guarded `AppModel.bootstrap()` with `hasBootstrapped` so closing and reopening the Settings window never recreates `AppGroupIPCServer` or drops `host_running.lock`. Added retry + self-healing `ensureHostLock()` in `AppGroupIPCServer` so a transient Finder `LOCK_SH` probe can never leave the host lock unacquired.
+- **Two-Way Mirror Deleted Files Returning Locally:** Updated `MirrorReconciler.decide` (and formally proved in `TwoWayMirror.lean`) so locally deleted files whose cloud version is unchanged (`cloudSHA == lastSyncedSHA`) stay deleted on Mac while preserving the cloud copy (non-destructive). Genuinely new cloud files or updates from another Mac still download automatically.
+- **Finder "Remove Download" (`Resource busy`):** Set explicit `NSFileProviderContentPolicy.downloadLazilyAndEvictOnRemoteUpdate` + folder `.allowsEvicting` on `FileProviderItem`, and fast-pathed metadata-only `modifyItem` calls (`lastUsedDate` / `extendedAttributes`) so Finder previews never mark files dirty/non-evictable.
 - **Auto-Updater Clean Shutdown & Relaunch:** Dismisses modal sheets before calling `NSApp.terminate(nil)` (which macOS AppKit otherwise ignores while a sheet is open), cleanly shuts down Finder/IPC/TDLib before spawning the swap helper, guarantees exit before replacing the `.app` bundle, and removes `/usr/bin/open -n` so updates never leave a hung process or spawn a duplicate second Menu Bar instance.
 - **Single-Instance Guard:** Prevents launching a second `Folded Cloud` process (and duplicate Menu Bar icon) if one is already running, activating the existing instance instead.
 - **Update Sheet Polish:** Strips GitHub auto-generated HTML comments, renders Markdown release notes cleanly, and prevents button label truncation (`Update and Relaunch`).

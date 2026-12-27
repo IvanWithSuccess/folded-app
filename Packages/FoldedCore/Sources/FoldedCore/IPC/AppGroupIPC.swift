@@ -146,12 +146,19 @@ public final class AppGroupIPCServer: @unchecked Sendable {
         isRegistered = true
 
         // Lightweight safety poll (500ms) in case a Darwin notification was coalesced during launch
+        // and to self-heal `host_running.lock` if a brief contention occurred at startup.
         pollTask = Task.detached(priority: .utility) { [weak self] in
             while !Task.isCancelled {
+                self?.ensureHostLock()
                 self?.drainPendingJobs()
                 try? await Task.sleep(for: .milliseconds(500))
             }
         }
+    }
+
+    /// Re-acquires `host_running.lock` if not currently held (e.g. after a transient launch contention).
+    public func ensureHostLock() {
+        acquireHostLock(maxAttempts: 3)
     }
 
     public func stop() {
@@ -169,18 +176,39 @@ public final class AppGroupIPCServer: @unchecked Sendable {
         releaseHostLock()
     }
 
-    private func acquireHostLock() {
+    private func acquireHostLock(maxAttempts: Int = 20) {
         guard let hostLockURL else { return }
         fdLock.lock()
-        defer { fdLock.unlock() }
-        guard lockFD < 0 else { return }
-        let fd = Darwin.open(hostLockURL.path, O_CREAT | O_RDWR, 0o644)
-        if fd >= 0 {
+        if lockFD >= 0 {
+            fdLock.unlock()
+            return
+        }
+        fdLock.unlock()
+
+        for attempt in 0..<max(1, maxAttempts) {
+            let fd = Darwin.open(hostLockURL.path, O_CREAT | O_RDWR, 0o644)
+            guard fd >= 0 else { return }
+
             if posixFlock(fd, LOCK_EX | LOCK_NB) == 0 {
-                lockFD = fd
-            } else {
-                Darwin.close(fd)
+                fdLock.lock()
+                if lockFD < 0 {
+                    lockFD = fd
+                    fdLock.unlock()
+                } else {
+                    fdLock.unlock()
+                    _ = posixFlock(fd, LOCK_UN)
+                    Darwin.close(fd)
+                }
+                return
             }
+
+            let err = errno
+            Darwin.close(fd)
+            if (err == EWOULDBLOCK || err == EAGAIN) && attempt + 1 < maxAttempts {
+                usleep(20_000) // 20ms retry so a microsecond LOCK_SH probe from Finder never defeats startup lock
+                continue
+            }
+            return
         }
     }
 

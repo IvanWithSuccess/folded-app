@@ -323,6 +323,31 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         let hasContentsChange = changedFields.contains(.contents)
         let hasParentChange = changedFields.contains(.parentItemIdentifier)
         let hasNameChange = changedFields.contains(.filename)
+
+        // Fast-path local metadata-only touches (e.g. Finder updating `.lastUsedDate` or `.extendedAttributes`
+        // while previewing a file). Acknowledging them immediately from SQLite prevents FPFS from marking
+        // items dirty/non-evictable ("Resource busy" on Remove Download).
+        if !hasContentsChange && !hasParentChange && !hasNameChange {
+            progress.completedUnitCount = progress.totalUnitCount
+            switch parsed {
+            case .folder(let id):
+                if let folder = try? database?.fetchFolder(id: id) {
+                    completionHandler(FileProviderItem(folder: folder), [], false, nil)
+                } else {
+                    completionHandler(nil, [], false, NSFileProviderError(.noSuchItem))
+                }
+            case .file(let id):
+                if let file = try? database?.fetchFile(id: id) {
+                    completionHandler(FileProviderItem(file: file), [], false, nil)
+                } else {
+                    completionHandler(nil, [], false, NSFileProviderError(.noSuchItem))
+                }
+            default:
+                completionHandler(nil, [], false, NSFileProviderError(.noSuchItem))
+            }
+            return progress
+        }
+
         guard let client = self.ipcClient, checkHostRunningOrDisconnect() else {
             completionHandler(nil, [], false, NSFileProviderError(.serverUnreachable))
             return progress

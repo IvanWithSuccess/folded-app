@@ -51,6 +51,7 @@ public final class AppModel {
     public let updater: AppUpdaterService
     public var mirrorEngine: MirrorEngine!
     private var ipcServer: AppGroupIPCServer?
+    private var hasBootstrapped: Bool = false
 
     // Auth & Onboarding
     public var authState: TelegramAuthState = .idle
@@ -180,6 +181,14 @@ public final class AppModel {
     // MARK: - Lifecycle Bootstrap
 
     public func bootstrap() async {
+        // SwiftUI re-runs `.task` whenever the Settings window is closed and reopened;
+        // bootstrap must execute strictly once per process lifetime so IPC lock & TDLib are never restarted.
+        guard !hasBootstrapped else {
+            ipcServer?.ensureHostLock()
+            return
+        }
+        hasBootstrapped = true
+
         transferObserverID = await transferEngine.observeTransfers { [weak self] snapshots in
             Task { @MainActor in
                 self?.transfers = snapshots
@@ -692,6 +701,10 @@ public final class AppModel {
     // MARK: - File Provider IPC Server (App Group SQLite + Darwin Notifications)
 
     private func startIPCServer() {
+        // Always stop & release any previous server's host_running.lock BEFORE starting a new one
+        self.ipcServer?.stop()
+        self.ipcServer = nil
+
         let server = AppGroupIPCServer(database: database, hostLockURL: paths.hostLockURL) { [weak self] request, progress in
             guard let self else { return .error(L10n.tr("ipc.err.appUnavailable")) }
             return try await self.handleIPCRequest(request, reportProgress: progress)
@@ -1255,6 +1268,7 @@ public final class AppModel {
     public func syncNow() async {
         isSyncingManifest = true
         defer { isSyncingManifest = false }
+        ipcServer?.ensureHostLock()
         await refreshStorageHubHealth()
         if storageHubHealth.isInaccessible {
             showBanner(L10n.tr("banner.channelUnavailable"), isError: true)
@@ -1271,6 +1285,7 @@ public final class AppModel {
                 try await manifestSync.pushManifestNow()
             }
 
+            await registrar.ensureConnected()
             await registrar.signalChanges()
             reloadDaemonState()
             prefetchCloudThumbnails()
@@ -1286,6 +1301,7 @@ public final class AppModel {
 
     public func reregisterFileProvider() async {
         do {
+            ipcServer?.ensureHostLock()
             try await registrar.resetAndRegisterDomain()
             await refreshFileProviderStatus()
             if fileProviderStatus == .enabled {
