@@ -41,7 +41,7 @@ jobs:
   build-and-release:
     name: Test, Build, Package & Publish GitHub Release
     needs: verify-lean
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -179,9 +179,10 @@ jobs:
           fi
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           name: "Folded Cloud ${{ steps.meta.outputs.tag }}"
           prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
           generate_release_notes: true
