@@ -92,6 +92,17 @@
       const key = el.dataset.i18nAlt;
       el.setAttribute("alt", (dict && dict[key]) || originalEn.alt.get(key) || "");
     }
+    for (const img of document.querySelectorAll('img[src^="assets/screenshots/"]')) {
+      const current = img.getAttribute("src") || "";
+      const fileName = current.split("/").pop();
+      if (!fileName) continue;
+      const targetSrc = currentLang === "ru"
+        ? `assets/screenshots/ru/${fileName}`
+        : `assets/screenshots/${fileName}`;
+      if (current !== targetSrc) {
+        img.setAttribute("src", targetSrc);
+      }
+    }
 
     for (const btn of document.querySelectorAll(".lang-btn")) {
       btn.setAttribute("aria-pressed", String(btn.dataset.lang === currentLang));
