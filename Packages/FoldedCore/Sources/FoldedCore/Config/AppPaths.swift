@@ -25,6 +25,24 @@ public struct AppPaths: Sendable {
         self.hostLockURL = rootDirectory.appendingPathComponent("host_running.lock", isDirectory: false)
     }
 
+    /// Verifies that `dir` can actually be created and written to (defeats macOS 15+ App Group
+    /// container protection `EPERM` on ad-hoc signed builds where `containerURL(...)` returns a
+    /// non-nil path that macOS denies write access to).
+    public static func isDirectoryWritable(_ dir: URL) -> Bool {
+        let fm = FileManager.default
+        do {
+            if !fm.fileExists(atPath: dir.path) {
+                try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            }
+            let probe = dir.appendingPathComponent(".folded_write_probe_\(UUID().uuidString)", isDirectory: false)
+            try Data([0x46]).write(to: probe, options: .atomic)
+            try? fm.removeItem(at: probe)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     public static func resolved(appGroupID: String? = nil) -> AppPaths {
         let resolvedGroupID = appGroupID
             ?? (Bundle.main.object(forInfoDictionaryKey: "FoldedAppGroupID") as? String)
@@ -32,7 +50,8 @@ public struct AppPaths: Sendable {
 
         if !resolvedGroupID.isEmpty,
            !resolvedGroupID.contains("$("),
-           let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: resolvedGroupID) {
+           let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: resolvedGroupID),
+           isDirectoryWritable(groupURL) {
             return AppPaths(rootDirectory: groupURL)
         }
 

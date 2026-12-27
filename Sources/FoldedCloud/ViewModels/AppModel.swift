@@ -231,13 +231,19 @@ public final class AppModel {
             do {
                 try await tdlib.start(apiID: config.telegramAPIID, apiHash: config.telegramAPIHash)
             } catch {
+                self.authState = .error(error.localizedDescription)
                 showBanner(error.localizedDescription, isError: true)
             }
         } else if let savedIDStr = try? database.getSetting(key: "telegram_api_id"),
                   let savedID = Int(savedIDStr),
                   let savedHash = try? database.getSetting(key: "telegram_api_hash"),
                   savedID > 0, !savedHash.isEmpty {
-            try? await tdlib.start(apiID: savedID, apiHash: savedHash)
+            do {
+                try await tdlib.start(apiID: savedID, apiHash: savedHash)
+            } catch {
+                self.authState = .error(error.localizedDescription)
+                showBanner(error.localizedDescription, isError: true)
+            }
         }
     }
 

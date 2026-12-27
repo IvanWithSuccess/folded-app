@@ -160,6 +160,7 @@ struct FoldedCloudApp: App {
                     await model.bootstrap()
                 }
         }
+        .defaultSize(width: 460, height: 590)
         .windowResizability(.contentSize)
         .commands {
             CommandGroup(replacing: .newItem) {
@@ -198,34 +199,49 @@ struct RootRouterView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
 
+    private var fixedWindowSize: CGSize? {
+        switch model.authState {
+        case .ready:
+            if model.isPreparingWorkspace {
+                return CGSize(width: 460, height: 590)
+            } else if model.needsOnboarding {
+                return CGSize(width: 560, height: 560)
+            } else {
+                return nil
+            }
+        default:
+            return CGSize(width: 460, height: 590)
+        }
+    }
+
     var body: some View {
-        ZStack(alignment: .bottom) {
-            Group {
-                switch model.authState {
-                case .ready:
-                    if model.isPreparingWorkspace {
-                        AuthFlowView()
-                            .frame(width: 460, height: 590)
-                    } else if model.needsOnboarding {
-                        OnboardingStorageView()
-                            .frame(width: 560, height: 560)
-                    } else {
-                        SettingsView()
-                    }
-                default:
+        Group {
+            switch model.authState {
+            case .ready:
+                if model.isPreparingWorkspace {
                     AuthFlowView()
                         .frame(width: 460, height: 590)
+                } else if model.needsOnboarding {
+                    OnboardingStorageView()
+                        .frame(width: 560, height: 560)
+                } else {
+                    SettingsView()
                 }
+            default:
+                AuthFlowView()
+                    .frame(width: 460, height: 590)
             }
-            .onAppear {
-                model.registerMainWindowOpener {
-                    openWindow(id: "main")
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: AppModel.openMainWindowNotification)) { _ in
+        }
+        .background(WindowFrameEnforcer(fixedSize: fixedWindowSize))
+        .onAppear {
+            model.registerMainWindowOpener {
                 openWindow(id: "main")
             }
-
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AppModel.openMainWindowNotification)) { _ in
+            openWindow(id: "main")
+        }
+        .overlay(alignment: .bottom) {
             if let message = model.bannerMessage {
                 HStack(spacing: 10) {
                     Image(systemName: model.bannerIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
@@ -253,10 +269,39 @@ struct RootRouterView: View {
                 .shadow(color: .black.opacity(0.12), radius: 14, y: 6)
                 .padding(.bottom, 18)
                 .padding(.horizontal, 20)
-                .frame(maxWidth: 460)
+                .frame(maxWidth: 420)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .clipped()
         .animation(.spring(duration: 0.25), value: model.bannerMessage)
+    }
+}
+
+private struct WindowFrameEnforcer: NSViewRepresentable {
+    let fixedSize: CGSize?
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async {
+            apply(to: view.window)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async {
+            apply(to: nsView.window)
+        }
+    }
+
+    @MainActor
+    private func apply(to window: NSWindow?) {
+        guard let window, let size = fixedSize else { return }
+        let current = window.contentRect(forFrameRect: window.frame).size
+        if abs(current.width - size.width) > 2 || abs(current.height - size.height) > 2 {
+            window.setContentSize(size)
+            window.center()
+        }
     }
 }
