@@ -1,8 +1,8 @@
 <div align="center">
   <img src="docs/assets/logo.png" alt="Folded Cloud Logo" width="112" height="112" />
   <h1>Folded Cloud</h1>
-  <p><strong>Нативный виртуальный облачный диск в Finder для macOS на базе Telegram</strong></p>
-  <p>Swift 6 · Apple File Provider · TDLib · AES-256-GCM E2EE · Двусторонние зеркала · Формальная верификация Lean 4</p>
+  <p><strong>Native macOS Virtual Cloud Drive in Finder Backed by Telegram</strong></p>
+  <p>Swift 6 · Apple File Provider · TDLib · AES-256-GCM E2EE · Two-Way Mirrors · Lean 4 Formal Verification</p>
 
   <p>
     <a href="https://ivanwithsuccess.github.io/folded-app/">
@@ -25,23 +25,24 @@
 
 ---
 
-**Folded Cloud** превращает ваш личный аккаунт Telegram в нативный облачный диск прямо в **Finder** (в разделе «Места», рядом с iCloud Drive и Google Drive). Без лишних окон и отдельных браузеров файлов — всё взаимодействие происходит через стандартный Finder, а лёгкий агент тихо работает в строке меню macOS.
+**Folded Cloud** turns your personal Telegram account into a native macOS cloud drive right inside **Finder** (under *Locations*, alongside iCloud Drive and Google Drive). No separate file-manager windows — all daily work happens directly in Finder while a lightweight Swift agent runs quietly from the macOS menu bar.
 
-## Возможности
+## Features
 
-| Модуль | Что делает |
+| Module | What It Does |
 |---|---|
-| **Диск в Finder (`Apple File Provider`)** | Файлы и папки отображаются нативно в Finder, скачиваются по требованию, поддерживают Quick Look, миниатюры до скачивания, Корзину и баннер статуса офлайн (как Google Drive). |
-| **Сквозное шифрование (E2EE)** | Потоковое поблочное шифрование **AES-256-GCM** (`CryptoKit`) на MacBook до отправки в Telegram. Мастер-ключ хранится в macOS Keychain с защитой Touch ID и экспортом Recovery Key. |
-| **Без ограничений на размер файла** | Автоматическая потоковая нарезка (`StreamChunker`, O(1) RAM) с поддержкой стандартных аккаунтов (до 1.9 ГБ/часть) и Telegram Premium (до 3.9 ГБ/часть). |
-| **Двусторонние зеркала (`Mac ↔ Облако`)** | Синхронизация выбранных папок Mac с облаком в обе стороны (включая обратные зеркала *«Из облака на Mac»* для работы с нескольких компьютеров), сверка по SHA-256, защита от потери правок (конфликт-копии) и **история версий**. |
-| **Безопасность канала хранения** | Поддерживаются только «Избранное» или личные закрытые каналы, где вы создатель и единственный участник (`memberCount == 1`). В реальном времени отслеживается удаление канала, появление публичной ссылки или посторонних подписчиков. |
-| **Обратная совместимость v1 → v2** | Автоматический импорт и миграция старых манифестов Folded v1 (`#folded_manifest` / `manifest.json`) в актуальный сжатый формат v2 без повторной загрузки файлов. |
-| **Автообновления с GitHub Releases** | Фоновая проверка релизов, нативные уведомления macOS и безопасное автообновление в один клик с обязательной проверкой **SHA-256** по `SHA256SUMS.txt` и откатом при ошибке. |
+| **Native Finder Drive (`Apple File Provider`)** | Files and folders live directly in Finder, download on demand, and support Spacebar Quick Look, pre-download thumbnails, macOS Trash, and a native offline status banner (like Google Drive). |
+| **End-to-End Encryption (E2EE)** | Streaming block-level **AES-256-GCM** encryption (`CryptoKit`) on your Mac before files leave the device. Your master key is stored in macOS Keychain with Touch ID protection and Recovery Key export/import. |
+| **No File Size Limits** | Constant-memory (`O(1)` RAM) streaming chunking (`StreamChunker`) supporting both standard Telegram accounts (up to 1.9 GB/chunk) and Telegram Premium (up to 3.9 GB/chunk). |
+| **Two-Way Folder Mirrors (`Mac ↔ Cloud`)** | Sync selected Mac folders with the cloud in both directions (including *From Cloud to Mac* reverse mirrors across multiple Macs), SHA-256 deduplication, lossless conflict copies, and **file version history**. |
+| **Storage Channel Privacy Guard** | Connects only to *Saved Messages* or private channels you created with zero extra subscribers (`memberCount == 1`). Continuously monitors for channel deletion, public usernames, or unauthorized members. |
+| **Backward Compatibility (v1 → v2)** | Automatically imports and migrates legacy Folded v1 manifests (`#folded_manifest` / `manifest.json`) into the compressed v2 format without re-uploading existing files. |
+| **8 System Languages** | Automatically adapts to your macOS system language: English, Russian, Ukrainian, German, French, Spanish, Simplified Chinese, and Japanese (with nearest-language & English fallback). |
+| **SHA-256 Verified Auto-Updates** | Background GitHub Releases checks, native macOS notifications, and one-click or automatic updates verified against `SHA256SUMS.txt` with rollback on failure. |
 
 ---
 
-## Архитектура
+## Architecture
 
 ```mermaid
 flowchart LR
@@ -55,67 +56,67 @@ flowchart LR
     Host -. "SHA-256 Verified" .-> GH["GitHub Releases<br/>(Auto-Updater)"]
 ```
 
-### Структура проекта
+### Project Structure
 
-- [`Packages/FoldedCore`](Packages/FoldedCore) — ядро на Swift 6: `GRDB` SQLite WAL + FTS5, `CryptoEngine` (`FLDE` v1), `KeychainVault`, `StreamChunker`, `ManifestCodec` (v1→v2 + защита от zip-бомб), `MirrorReconciler`, `StorageHubPolicy`, `SafePathValidator`, `ReleaseUpdatePolicy`, `AppGroupIPC`.
-- [`Sources/FoldedCloud`](Sources/FoldedCloud) — Menu Bar агент macOS (`Direct Distribution`): `TDLibService`, `TransferEngine`, `ManifestSyncService`, `MirrorEngine`, `CacheManager`, `AppUpdaterService`, SwiftUI-окно входа, онбординга и настроек.
-- [`Sources/FoldedFileProvider`](Sources/FoldedFileProvider) — sandboxed `NSFileProviderReplicatedExtension` для Finder.
-- [`Sources/FoldedQuickLook`](Sources/FoldedQuickLook) — sandboxed `QLThumbnailProvider` для быстрых превью.
-- [`FormalVerification`](FormalVerification) — **58 машинно-проверенных теорем на Lean 4** (`0 sorry`, `0` кастомных аксиом), доказывающих корректность нарезки чанков, шифрования, дерева папок, версионирования, миграции v1→v2, двусторонних зеркал, liveness-проверки `flock` и политики приватности канала.
-
----
-
-## Установка
-
-### Готовая сборка (рекомендуется)
-
-1. Откройте [последний релиз на GitHub](https://github.com/IvanWithSuccess/folded-app/releases/latest) и скачайте **`FoldedCloud-<версия>-macos-arm64.dmg`**.
-2. Перетащите **Folded Cloud** в папку **Программы (`/Applications`)** и запустите приложение.
-3. Войдите в Telegram (по QR-коду или номеру телефона) и выберите точку хранения (новый приватный канал, существующий закрытый канал или «Избранное»).
-4. Включите расширение в **Системные настройки → Основные → Объекты входа и расширения → File Providers → Folded Cloud**.
-
-> При выходе новых версий Folded Cloud сам пришлёт системное уведомление macOS и предложит обновиться (либо обновится автоматически, если включено автообновление в **Настройки → Основные**).
+- [`Packages/FoldedCore`](Packages/FoldedCore) — Core Swift 6 library: `GRDB` SQLite WAL + FTS5, `CryptoEngine` (`FLDE` v1), `KeychainVault`, `StreamChunker`, `ManifestCodec` (v1→v2 + zip-bomb protection), `MirrorReconciler`, `StorageHubPolicy`, `SafePathValidator`, `ReleaseUpdatePolicy`, `AppGroupIPC`, and `FoldedL10n` (8 `.lproj` bundles).
+- [`Sources/FoldedCloud`](Sources/FoldedCloud) — macOS Menu Bar agent (`Direct Distribution`): `TDLibService`, `TransferEngine`, `ManifestSyncService`, `MirrorEngine`, `CacheManager`, `AppUpdaterService`, and SwiftUI sign-in, onboarding, and preferences windows.
+- [`Sources/FoldedFileProvider`](Sources/FoldedFileProvider) — Sandboxed `NSFileProviderReplicatedExtension` for Finder integration.
+- [`Sources/FoldedQuickLook`](Sources/FoldedQuickLook) — Sandboxed `QLThumbnailProvider` for fast Finder previews.
+- [`FormalVerification`](FormalVerification) — **58 machine-checked Lean 4 theorems** (`0 sorry`, `0` custom axioms) proving chunking conservation, encryption layout, folder tree acyclicity, versioning, v1→v2 migration, two-way mirror non-destructiveness, `flock` liveness, and channel privacy invariants.
 
 ---
 
-## Сборка из исходников
+## Installation
 
-### Требования
+### Prebuilt Release (Recommended)
+
+1. Open the [latest GitHub Release](https://github.com/IvanWithSuccess/folded-app/releases/latest) and download **`FoldedCloud-<version>-macos-arm64.dmg`**.
+2. Drag **Folded Cloud** into **`/Applications`** and launch it.
+3. Sign in to Telegram (via QR code or phone number) and pick your storage hub (new private channel, existing solo private channel, or Saved Messages).
+4. Enable the Finder extension in **System Settings → General → Login Items & Extensions → File Providers → Folded Cloud**.
+
+> Whenever a new version ships, Folded Cloud delivers a native macOS notification and updates seamlessly (or automatically if enabled under **Settings → General**).
+
+---
+
+## Building from Source
+
+### Requirements
 - macOS 14.0+ (Apple Silicon)
 - Xcode 16+ (Swift 6)
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen): `brew install xcodegen`
-- *(Опционально, для проверки доказательств)* Lean 4 (`elan`): `brew install elan-init`
+- *(Optional, to verify formal proofs)* Lean 4 (`elan`): `brew install elan-init`
 
-### Быстрый старт
+### Quick Start
 
 ```bash
-# 1. Настройте Telegram API ключи (my.telegram.org) и Apple Team ID
+# 1. Configure Telegram API credentials (my.telegram.org) and Apple Team ID
 cp Config/Secrets.xcconfig.template Config/Secrets.xcconfig
 
-# 2. Сгенерируйте Xcode-проект
+# 2. Generate the Xcode project
 xcodegen generate
 
-# 3. Запустите все unit-, сценарные и adversarial security-тесты ядра
+# 3. Run all unit, scenario, localization, and security tests
 swift test --package-path Packages/FoldedCore
 
-# 4. (Опционально) Проверьте все 58 формальных доказательств Lean 4
+# 4. (Optional) Verify all 58 Lean 4 formal proofs
 (cd FormalVerification && lake build)
 
-# 5. Откройте проект в Xcode и нажмите ⌘R
+# 5. Open the project in Xcode and press ⌘R
 open FoldedCloud.xcodeproj
 ```
 
 ---
 
-## Безопасность и верификация
+## Security & Verification
 
-- **Локальное шифрование:** все новые файлы (при включённом E2EE) шифруются AES-256-GCM с уникальной солью на файл и ключами чанков через HKDF-SHA256.
-- **Изоляция путей и защита от атак:** все имена, ID, пути IPC и облачные подпути зеркал проходят проверку `SafePathValidator` и `MirrorPathGuard` (защита от path traversal `..`, symlink-эксфильтрации, бесконечных циклов зеркалирования, zlib zip-бомб и SQL/FTS5-инъекций).
-- **Проверка обновлений:** автообновление загружает артефакты только с доверенных HTTPS-доменов GitHub и прерывает установку при малейшем несовпадении SHA-256 или `CFBundleIdentifier`.
-- **История изменений:** см. [CHANGELOG.md](CHANGELOG.md).
+- **Local Encryption:** All new files (when E2EE is enabled) are encrypted with AES-256-GCM using a unique per-file salt and HKDF-SHA256 chunk keys.
+- **Path Isolation & Hardening:** All filenames, identifiers, IPC paths, and mirror subpaths are validated by `SafePathValidator` and `MirrorPathGuard` (blocking `..` traversal, symlink exfiltration, infinite mirror feedback loops, zlib zip-bombs, and SQL/FTS5 injection).
+- **Verified Updates:** The built-in updater accepts downloads strictly from trusted GitHub HTTPS origins and aborts installation on any `SHA-256` or `CFBundleIdentifier` mismatch.
+- **Changelog:** See [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-## Лицензия
+## License
 
-Проект распространяется по лицензии **PolyForm Shield 1.0.0** — подробности в файле [LICENSE](LICENSE).
+Folded Cloud is licensed under the **PolyForm Shield 1.0.0** license — see [LICENSE](LICENSE) for details.

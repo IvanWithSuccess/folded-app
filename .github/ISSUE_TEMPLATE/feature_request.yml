@@ -1,20 +1,19 @@
-name: "✨ Предложить улучшение"
-description: "Идея новой функции или улучшения UX для macOS"
+name: "✨ Feature Request"
+description: "Suggest a new capability or macOS UX improvement"
 title: "[Feature]: "
 labels: ["enhancement"]
 body:
   - type: textarea
     id: problem
     attributes:
-      label: "Какую задачу это решает?"
-      description: "Опишите сценарий использования."
+      label: "What problem does this solve?"
+      description: "Describe the workflow or use case."
     validations:
       required: true
   - type: textarea
     id: solution
     attributes:
-      label: "Предлагаемое решение"
-      description: "Как это должно работать в Finder или настройках Folded Cloud?"
+      label: "Proposed solution"
+      description: "How should this work in Finder or Folded Cloud settings?"
     validations:
       required: true
-

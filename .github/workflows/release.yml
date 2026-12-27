@@ -192,12 +192,12 @@ jobs:
           prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
           generate_release_notes: true
           body: |
-            ### Установка на macOS (Apple Silicon, macOS 14+)
-            1. Скачайте **`FoldedCloud-${{ steps.meta.outputs.version }}-macos-arm64.dmg`** и перетащите **Folded Cloud** в папку **Программы (Applications)**.
-            2. Запустите приложение и войдите в Telegram по QR-коду или номеру телефона.
-            3. Включите расширение **Folded Cloud** в *Системные настройки → Основные → Объекты входа и расширения → File Providers*.
+            ### Installation on macOS (Apple Silicon, macOS 14+)
+            1. Download **`FoldedCloud-${{ steps.meta.outputs.version }}-macos-arm64.dmg`** and drag **Folded Cloud** into **Applications (`/Applications`)**.
+            2. Launch the app and sign in to Telegram via QR code or phone number.
+            3. Enable the **Folded Cloud** extension in *System Settings → General → Login Items & Extensions → File Providers*.
 
-            > **Обновление существующей установки:** встроенный автообновлятор сам предложит установить `v${{ steps.meta.outputs.version }}` и проверит `SHA256SUMS.txt` перед установкой.
+            > **Updating an existing installation:** the built-in auto-updater notifies you of `v${{ steps.meta.outputs.version }}` and verifies `SHA256SUMS.txt` before installing.
           files: |
             dist/FoldedCloud-${{ steps.meta.outputs.version }}-macos-arm64.dmg
             dist/FoldedCloud-${{ steps.meta.outputs.version }}-macos-arm64.zip

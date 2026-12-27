@@ -1,29 +1,32 @@
 # Changelog
 
-Все заметные изменения в **Folded Cloud (macOS · Swift)** документируются в этом файле.
-Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), а версионирование следует [Semantic Versioning](https://semver.org/).
+All notable changes to **Folded Cloud (macOS · Swift)** are documented in this file.
+Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versioning adheres to [Semantic Versioning](https://semver.org/).
 
 ## [2.0.1] — 2026-12-27
 
-### ✨ Улучшения и исправления
-- **Локализация на 8 языков (автовыбор по языку macOS):** English (`en`), Русский (`ru`), Українська (`uk`), Deutsch (`de`), Français (`fr`), Español (`es`), 简体中文 (`zh-Hans`), 日本語 (`ja`) с автоматическим подбором ближайшего языка и откатом на английский.
-- **Исправлен запуск ad-hoc сборок на macOS 15+:** `AppPaths.resolved` проверяет фактическую доступность записи в App Group контейнере и безопасно переключается на `~/Library/Application Support/FoldedCloud`, устраняя ошибку доступа к `cache` и зависание на «Подключение к Telegram…».
-- **Исправлен размер окна входа при первом запуске:** фиксированный размер `460×590` применяется сразу без вертикального растягивания, а баннеры уведомлений вынесены в `.overlay`.
+### Added
+- **8-Language System Localization:** Automatic macOS system language support for English (`en`), Russian (`ru`), Ukrainian (`uk`), German (`de`), French (`fr`), Spanish (`es`), Simplified Chinese (`zh-Hans`), and Japanese (`ja`) with regional matching, nearest-language family fallback, and English fallback.
+- **Bilingual Documentation Website:** Default English site with instant EN/RU switcher and fixed high-contrast numbered guide pins.
+
+### Fixed
+- **macOS 15+ Ad-Hoc Container Permissions:** `AppPaths.resolved` now probes real directory writeability before adopting the App Group container, falling back cleanly to `~/Library/Application Support/FoldedCloud` when macOS blocks unsigned App Group writes — fixing the startup `cache` permission error and ensuring QR / phone sign-in loads immediately.
+- **Sign-In Window Initial Sizing:** Enforced exact `460×590` auth window dimensions on first launch and moved toast banners into `.overlay` so notifications never stretch window height.
+- **Startup Error Surfacing:** `AppModel.bootstrap()` now transitions `authState` to `.error` on TDLib initialization failures instead of spinning indefinitely.
 
 ## [2.0.0] — 2026-12-27
 
-### ✨ Новые возможности
-- **Полный нативный рерайт для macOS на Swift 6 + Apple File Provider** — виртуальный диск в Finder рядом с iCloud Drive и тихий Menu Bar агент без иконки в Dock.
-- **TDLib 1.8.71 (моно-аккаунт):** вход по QR-коду (с индикацией подтверждения) или номеру телефона + 2FA, автоопределение Telegram Premium (1.9 ГБ / 3.9 ГБ на часть).
-- **Потоковое E2EE-шифрование AES-256-GCM (`CryptoKit`):** хранение мастер-ключа в Keychain с Touch ID и экспортом/импортом Recovery Key.
-- **Двусторонние неразрушающие зеркала (`Mac ↔ Облако`):** подключение «С Mac в облако» и «Из облака на Mac» для работы на нескольких Mac, 3-way сверка по SHA-256, конфликт-копии без потери данных, автоматическая пауза при удалении папки в Корзину Finder и просмотр/восстановление **истории версий**.
-- **Офлайн-баннер в стиле Google Drive:** мгновенное отключение домена File Provider с понятным сообщением при закрытии или аварийном завершении приложения (POSIX `flock`).
-- **Обратная совместимость с Folded v1:** автоматическая миграция `#folded_manifest` / `manifest.json` и загрузка ранее сохранённых файлов без повторной выгрузки.
-- **Мониторинг приватности канала хранения:** жёсткая фильтрация только личных закрытых каналов без подписчиков (`memberCount == 1`) + живые предупреждения при добавлении посторонних, появлении публичной ссылки или удалении канала.
-- **Встроенный автообновлятор с GitHub Releases:** фоновая проверка релизов, нативные уведомления macOS, проверка `SHA256SUMS.txt` и атомарное обновление с откатом при ошибке.
-- **GitHub Actions CI/CD:** автоматическая проверка доказательств Lean 4, unit/security-тестов, сборка `.dmg` / `.zip` / `SHA256SUMS.txt` и публикация релизов по тегу `v*.*.*`.
+### Added
+- **Native macOS Swift 6 + Apple File Provider Architecture:** Virtual drive integrated directly into Finder alongside iCloud Drive, paired with a quiet Menu Bar agent without a Dock icon.
+- **TDLib 1.8.71 Integration:** QR code sign-in (with confirmation feedback) and phone + 2FA sign-in, plus automatic Telegram Premium tier detection (1.9 GB / 3.9 GB per chunk).
+- **Streaming AES-256-GCM End-to-End Encryption (`CryptoKit`):** Master key stored in macOS Keychain with Touch ID reveal and Recovery Key export/import.
+- **Two-Way Non-Destructive Folder Mirrors (`Mac ↔ Cloud`):** Supports both *Mac → Cloud* and *Cloud → Mac* mirrors for multi-Mac workflows, SHA-256 3-way reconciliation, lossless conflict copies, automatic pause when a cloud folder is trashed in Finder, and full **file version history**.
+- **Native Offline Status Banner:** Immediately disconnects the File Provider domain with a clear status banner when Folded Cloud is closed or terminated (POSIX `flock` liveness detection).
+- **Folded v1 Backward Compatibility:** Automatic migration of legacy `#folded_manifest` / `manifest.json` manifests and previously uploaded files without re-uploading.
+- **Storage Channel Privacy Guard:** Restricts connections to creator-owned private solo channels (`memberCount == 1`) and monitors live for extra members, public usernames, or channel deletion.
+- **GitHub Releases Auto-Updater:** Background update checks, native macOS notifications, mandatory `SHA256SUMS.txt` verification, and rollback-safe atomic app replacement.
+- **GitHub Actions CI/CD:** Automated Lean 4 proof verification, core/app test suites, `arm64` DMG/ZIP/SHA256SUMS packaging, and release publishing.
 
-### 🔒 Безопасность и формальная верификация
-- **58 теорем на Lean 4** (`0 sorry`, `0` кастомных аксиом), доказывающих корректность критической логики.
-- Защита от path traversal (`..`), symlink-атак, бесконечных циклов зеркалирования (`MirrorPathGuard`), zlib zip-бомб (`boundedDecompressZlib`), IPC path injection, подмены длины E2EE-заголовка и кросс-чатовых утечек манифеста.
-
+### Security & Formal Verification
+- **58 Machine-Checked Lean 4 Theorems** (`0 sorry`, `0` custom axioms) verifying critical storage, crypto, sync, liveness, and privacy invariants.
+- Hardened against path traversal (`..`), symlink attacks, mirror feedback loops (`MirrorPathGuard`), zlib zip-bombs (`boundedDecompressZlib`), IPC path injection, E2EE header truncation, and cross-chat manifest leaks.

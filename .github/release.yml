@@ -5,22 +5,21 @@ changelog:
     authors:
       - dependabot
   categories:
-    - title: "✨ Новые возможности"
+    - title: "✨ New Features"
       labels:
         - enhancement
         - feature
-    - title: "🔒 Безопасность и верификация"
+    - title: "🔒 Security & Formal Verification"
       labels:
         - security
-    - title: "🐛 Исправления"
+    - title: "🐛 Bug Fixes"
       labels:
         - bug
         - fix
-    - title: "⚡ Оптимизация и архитектура"
+    - title: "⚡ Performance & Refactoring"
       labels:
         - performance
         - refactor
-    - title: "📦 Прочие изменения"
+    - title: "📦 Other Changes"
       labels:
         - "*"
-

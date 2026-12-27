@@ -1,15 +1,14 @@
-## Что изменено
+## Summary
 -
 
-## Тип изменения
-- [ ] ✨ Новая функциональность (`enhancement`)
-- [ ] 🐛 Исправление ошибки (`bug`)
-- [ ] 🔒 Безопасность (`security`)
-- [ ] ⚡ Оптимизация / рефакторинг (`performance`)
+## Type of Change
+- [ ] ✨ New feature (`enhancement`)
+- [ ] 🐛 Bug fix (`bug`)
+- [ ] 🔒 Security (`security`)
+- [ ] ⚡ Performance / refactoring (`performance`)
 
-## Чеклист проверки
-- [ ] `swift test --package-path Packages/FoldedCore` проходит без ошибок
-- [ ] `xcodebuild ... FoldedCloudTests test` проходит без ошибок
-- [ ] `(cd FormalVerification && lake build)` проходит без `sorry` и предупреждений
-- [ ] `Config/Secrets.xcconfig` не попал в коммит
-
+## Verification Checklist
+- [ ] `swift test --package-path Packages/FoldedCore` passes
+- [ ] `xcodebuild ... FoldedCloudTests test` passes
+- [ ] `(cd FormalVerification && lake build)` passes with zero `sorry`
+- [ ] `Config/Secrets.xcconfig` is not included in the commit
