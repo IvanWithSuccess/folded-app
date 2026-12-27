@@ -14,12 +14,12 @@ public enum KeychainVaultError: Error, LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .saveFailed(let s): return "Не удалось сохранить ключ в Keychain (код \(s))."
-        case .loadFailed(let s): return "Не удалось прочитать ключ из Keychain (код \(s))."
-        case .keyNotFound: return "Мастер-ключ E2EE не найден в Keychain."
-        case .biometricFailed(let m): return "Ошибка Touch ID: \(m)"
-        case .invalidRecoveryKey: return "Неверный формат ключа восстановления (требуется 64 hex-символа)."
-        case .keyDerivationFailed: return "Ошибка генерации ключа из пароля."
+        case .saveFailed(let s): return L10n.tr("error.keychain.saveFailed", Int64(s))
+        case .loadFailed(let s): return L10n.tr("error.keychain.loadFailed", Int64(s))
+        case .keyNotFound: return L10n.tr("error.keychain.notFound")
+        case .biometricFailed(let m): return L10n.tr("error.keychain.biometricFailed", m)
+        case .invalidRecoveryKey: return L10n.tr("error.keychain.invalidRecoveryKey")
+        case .keyDerivationFailed: return L10n.tr("error.keychain.derivationFailed")
         }
     }
 }
@@ -133,16 +133,17 @@ public final class KeychainVault: Sendable {
     }
 
     /// Prompts Touch ID / macOS device password before unlocking sensitive vault operations.
-    public func authenticateWithBiometrics(reason: String = "Разблокировать хранилище Folded Cloud") async throws {
+    public func authenticateWithBiometrics(reason: String? = nil) async throws {
+        let resolvedReason = reason ?? L10n.tr("keychain.unlockReason")
         let context = LAContext()
         var authError: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
-            throw KeychainVaultError.biometricFailed(authError?.localizedDescription ?? "Биометрия недоступна")
+            throw KeychainVaultError.biometricFailed(authError?.localizedDescription ?? L10n.tr("keychain.biometricsUnavailable"))
         }
         do {
-            let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+            let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: resolvedReason)
             if !ok {
-                throw KeychainVaultError.biometricFailed("Аутентификация отменена")
+                throw KeychainVaultError.biometricFailed(L10n.tr("keychain.authCancelled"))
             }
         } catch {
             throw KeychainVaultError.biometricFailed(error.localizedDescription)

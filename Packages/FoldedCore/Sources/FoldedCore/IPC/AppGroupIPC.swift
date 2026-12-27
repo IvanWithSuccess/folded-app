@@ -92,7 +92,7 @@ public final class AppGroupIPCClient: Sendable {
                     }
                     return try JSONDecoder().decode(IPCMessage.self, from: respData)
                 case "failed":
-                    throw IPCError.remoteError(row.errorMessage ?? "Ошибка выполнения операции")
+                    throw IPCError.remoteError(row.errorMessage ?? L10n.tr("error.ipc.generic"))
                 default:
                     break
                 }
@@ -101,7 +101,7 @@ public final class AppGroupIPCClient: Sendable {
             try await Task.sleep(for: .milliseconds(80))
         }
 
-        throw IPCError.remoteError("Превышено время ожидания ответа от приложения Folded Cloud.")
+        throw IPCError.remoteError(L10n.tr("error.ipc.timeout"))
     }
 }
 
@@ -214,7 +214,7 @@ public final class AppGroupIPCServer: @unchecked Sendable {
                     }
                     try db.completeIPCJob(id: job.id, responseJSON: respStr)
                 } catch is CancellationError {
-                    try? db.failIPCJob(id: job.id, errorMessage: "Операция отменена.")
+                    try? db.failIPCJob(id: job.id, errorMessage: L10n.tr("error.cancelled"))
                 } catch {
                     try? db.failIPCJob(id: job.id, errorMessage: error.localizedDescription)
                 }

@@ -1,3 +1,4 @@
+import FoldedCore
 import SwiftUI
 
 /// Unobtrusive native macOS Help & FAQ sheet accessible from the `?` button in Settings or Menu Bar.
@@ -18,10 +19,10 @@ struct HelpGuideView: View {
                     .aspectRatio(contentMode: .fit)
                     .frame(width: 24, height: 24)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                Text("Справка и частые вопросы")
+                Text(L10n.tr("help.title"))
                     .font(.system(size: 15, weight: .semibold))
                 Spacer()
-                Button("Готово") { onClose() }
+                Button(L10n.tr("common.done")) { onClose() }
                     .buttonStyle(.borderedProminent)
             }
             .padding(.horizontal, 20)
@@ -33,7 +34,7 @@ struct HelpGuideView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     // Quick Start 4-Step Card
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Быстрый старт")
+                        Text(L10n.tr("help.quickStart"))
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.secondary)
                             .padding(.leading, 8)
@@ -41,26 +42,26 @@ struct HelpGuideView: View {
                         VStack(spacing: 12) {
                             quickStepRow(
                                 number: "1",
-                                title: "Откройте Folded Cloud в Finder",
-                                detail: "Диск расположен в боковой панели Finder в разделе «Места» рядом с iCloud Drive."
+                                title: L10n.tr("help.qs1.title"),
+                                detail: L10n.tr("help.qs1.detail")
                             )
                             Divider().padding(.leading, 32)
                             quickStepRow(
                                 number: "2",
-                                title: "Работайте с файлами как на обычном диске",
-                                detail: "Файлы автоматически делятся на части, при включённом E2EE шифруются AES-256-GCM и сохраняются в ваш Telegram."
+                                title: L10n.tr("help.qs2.title"),
+                                detail: L10n.tr("help.qs2.detail")
                             )
                             Divider().padding(.leading, 32)
                             quickStepRow(
                                 number: "3",
-                                title: "Настройте двусторонние зеркала для нескольких Mac",
-                                detail: "В Настройках → Зеркала можно связать локальную папку с облаком («С Mac в облако») или выгрузить облачную папку на другой Mac («Из облака на Mac»)."
+                                title: L10n.tr("help.qs3.title"),
+                                detail: L10n.tr("help.qs3.detail")
                             )
                             Divider().padding(.leading, 32)
                             quickStepRow(
                                 number: "4",
-                                title: "Контролируйте агент из строки меню",
-                                detail: "После закрытия окна настроек Folded Cloud тихо работает в верхнем меню-баре без иконки в Dock. Включите автозапуск в Настройках, чтобы диск всегда был готов."
+                                title: L10n.tr("help.qs4.title"),
+                                detail: L10n.tr("help.qs4.detail")
                             )
                         }
                         .padding(14)
@@ -69,7 +70,7 @@ struct HelpGuideView: View {
 
                     // FAQ Accordion
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Частые вопросы")
+                        Text(L10n.tr("help.faqHeading"))
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.secondary)
                             .padding(.leading, 8)
@@ -77,21 +78,21 @@ struct HelpGuideView: View {
                         VStack(spacing: 0) {
                             faqItem(
                                 index: 0,
-                                question: "Диск Folded Cloud не отображается в Finder — как включить?"
+                                question: L10n.tr("help.faq1.q")
                             ) {
                                 VStack(alignment: .leading, spacing: 10) {
-                                    Text("macOS требует один раз разрешить расширение File Provider. Откройте Системные настройки → Основные → Объекты входа и расширения → File Providers и включите «Folded Cloud». Если диск пропал после обновления, нажмите «Переподключить диск».")
+                                    Text(L10n.tr("help.faq1.a"))
                                         .font(.system(size: 12.5))
                                         .foregroundStyle(.secondary)
                                         .fixedSize(horizontal: false, vertical: true)
 
                                     HStack(spacing: 8) {
-                                        Button("Открыть Системные настройки") {
+                                        Button(L10n.tr("onboarding.openSystemSettings")) {
                                             Task { await model.openFileProviderSettings() }
                                         }
                                         .buttonStyle(.borderedProminent)
 
-                                        Button("Переподключить диск") {
+                                        Button(L10n.tr("help.reconnectDrive")) {
                                             Task { await model.reregisterFileProvider() }
                                         }
                                         .buttonStyle(.bordered)
@@ -103,9 +104,9 @@ struct HelpGuideView: View {
 
                             faqItem(
                                 index: 1,
-                                question: "Как работают двусторонние зеркала (Mac ↔ Облако) на нескольких Mac?"
+                                question: L10n.tr("help.faq2.q")
                             ) {
-                                Text("Вы можете подключить зеркало в двух направлениях: «С Mac в облако» (создать новую папку или привязаться к существующей) и «Из облака на Mac» (выгрузить уже существующую папку из Folded Cloud на другой компьютер). В режиме «Mac ↔ Облако» изменения подтягиваются в обе стороны с проверкой по SHA-256. Удаление файлов на одном Mac не стирает их в облаке — зеркало только добавляет и обновляет файлы. Если один файл одновременно изменили на двух Mac, локальная копия сохраняется рядом с пометкой «(конфликт …)», чтобы ни один байт не пропал.")
+                                Text(L10n.tr("help.faq2.a"))
                                     .font(.system(size: 12.5))
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -115,9 +116,9 @@ struct HelpGuideView: View {
 
                             faqItem(
                                 index: 2,
-                                question: "Что будет, если удалить папку зеркала в Корзину Finder?"
+                                question: L10n.tr("help.faq3.q")
                             ) {
-                                Text("Если вы переместите облачную папку зеркала в Корзину в Finder, Folded Cloud сразу поставит это зеркало на паузу со статусом «Папка в корзине», чтобы новые правки не загружались в корзину. В Настройках → Зеркала вы сможете в один клик восстановить папку из корзины или удалить правило зеркала (локальные файлы на MacBook останутся нетронутыми). После очистки Корзины Finder правило зеркала удаляется автоматически.")
+                                Text(L10n.tr("help.faq3.a"))
                                     .font(.system(size: 12.5))
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -127,9 +128,9 @@ struct HelpGuideView: View {
 
                             faqItem(
                                 index: 3,
-                                question: "Как посмотреть и восстановить прошлые версии файлов?"
+                                question: L10n.tr("help.faq4.q")
                             ) {
-                                Text("Откройте Настройки → Зеркала и нажмите «История версий» на карточке нужного зеркала (при включённой опции «Сохранять историю версий»). Выберите любой файл, чтобы открыть любую прошлую версию для просмотра, сохранить её отдельной копией на Mac или восстановить — тогда она сразу обновится в Finder и в локальной папке двустороннего зеркала.")
+                                Text(L10n.tr("help.faq4.a"))
                                     .font(.system(size: 12.5))
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -139,9 +140,9 @@ struct HelpGuideView: View {
 
                             faqItem(
                                 index: 4,
-                                question: "Почему в Finder появилась надпись «Синхронизацию можно выполнять, только если запущен Folded Cloud»?"
+                                question: L10n.tr("help.faq5.q")
                             ) {
-                                Text("Так работает нативный Apple File Provider (как у Google Диска): когда приложение Folded Cloud закрыто, синхронизация приостанавливается, а уже скачанные локально файлы остаются доступными. Запустите Folded Cloud — и баннер сразу исчезнет. Чтобы диск работал всегда, включите «Запускать при входе в систему» в Настройках → Основные.")
+                                Text(L10n.tr("help.faq5.a"))
                                     .font(.system(size: 12.5))
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -151,9 +152,9 @@ struct HelpGuideView: View {
 
                             faqItem(
                                 index: 5,
-                                question: "Занимают ли облачные файлы место на SSD MacBook?"
+                                question: L10n.tr("help.faq6.q")
                             ) {
-                                Text("Нет. Файлы в диске Folded Cloud хранятся в Telegram и скачиваются на Mac только в момент открытия. Чтобы освободить место вручную, нажмите правой кнопкой по файлу в Finder → «Удалить загрузку» — файл останется в облаке. Кэш также автоматически очищается по лимиту в Настройках → Хранилище. Локальные папки зеркал, напротив, всегда хранятся на диске Mac для офлайн-работы.")
+                                Text(L10n.tr("help.faq6.a"))
                                     .font(.system(size: 12.5))
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -163,9 +164,9 @@ struct HelpGuideView: View {
 
                             faqItem(
                                 index: 6,
-                                question: "Перенесутся ли файлы из старой версии Folded (v1)?"
+                                question: L10n.tr("help.faq7.q")
                             ) {
-                                Text("Да. При первом входе Folded Cloud автоматически находит манифест первой версии (#folded_manifest / manifest.json), безопасно конвертирует все папки и ссылки на файлы в актуальный формат v2 и подключает ранее загруженные файлы без повторной загрузки и без удаления старого манифеста.")
+                                Text(L10n.tr("help.faq7.a"))
                                     .font(.system(size: 12.5))
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -175,9 +176,9 @@ struct HelpGuideView: View {
 
                             faqItem(
                                 index: 7,
-                                question: "Какой максимальный размер файла и зачем нужен ключ восстановления E2EE?"
+                                question: L10n.tr("help.faq8.q")
                             ) {
-                                Text("Ограничений на размер файла нет: файлы больше лимита Telegram (1.9 ГБ стандарт / 3.9 ГБ Premium) автоматически делятся на части и собираются обратно при открытии. При включённом шифровании AES-256-GCM файлы шифруются на Mac до отправки. Сохраните ключ восстановления (Настройки → Шифрование → Показать), чтобы открывать зашифрованные файлы на другом MacBook.")
+                                Text(L10n.tr("help.faq8.a"))
                                     .font(.system(size: 12.5))
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)

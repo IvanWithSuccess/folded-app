@@ -1,4 +1,5 @@
 import AppKit
+import FoldedCore
 import SwiftUI
 
 /// Primary daily UI for Folded Cloud — native macOS Menu Bar agent popover (iCloud / Google Drive style).
@@ -30,7 +31,7 @@ struct MenuBarContentView: View {
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     } else {
-                        Text("Требуется вход в Telegram")
+                        Text(L10n.tr("menubar.signInRequired"))
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
@@ -46,7 +47,7 @@ struct MenuBarContentView: View {
 
             // Live status / Active transfers
             if !model.isAuthenticated {
-                Text("Подключите аккаунт Telegram, чтобы диск Folded Cloud появился в Finder.")
+                Text(L10n.tr("menubar.signInPrompt"))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -56,8 +57,8 @@ struct MenuBarContentView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(
                         model.storageHubHealth.isInaccessible
-                            ? "Канал хранилища удалён"
-                            : "Угроза утечки в канале!",
+                            ? L10n.tr("menubar.channelDeleted")
+                            : L10n.tr("menubar.channelLeakRisk"),
                         systemImage: "exclamationmark.shield.fill"
                     )
                     .font(.system(size: 12, weight: .semibold))
@@ -65,14 +66,14 @@ struct MenuBarContentView: View {
 
                     Text(
                         model.storageHubHealth.isInaccessible
-                            ? "Канал хранилища больше недоступен в Telegram. Выйдите из аккаунта в Настройках и выберите новое хранилище при входе."
-                            : "В канале хранилища обнаружены посторонние участники или публичная ссылка. Проверьте Настройки."
+                            ? L10n.tr("menubar.channelDeletedDesc")
+                            : L10n.tr("menubar.channelLeakDesc")
                     )
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                    Button("Открыть настройки…") {
+                    Button(L10n.tr("menubar.openSettings")) {
                         model.selectedSettingsTab = .general
                         openMainWindow()
                     }
@@ -84,21 +85,21 @@ struct MenuBarContentView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(
                         model.fileProviderStatus == .needsUserApproval
-                            ? "Диск не включён в Finder"
-                            : "Диск Finder отключён",
+                            ? L10n.tr("menubar.driveNotEnabled")
+                            : L10n.tr("menubar.driveDisconnected"),
                         systemImage: "exclamationmark.triangle.fill"
                     )
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.orange)
                     Text(
                         model.fileProviderStatus == .needsUserApproval
-                            ? "Включите расширение «Folded Cloud» в Системных настройках macOS."
-                            : "Нажмите ниже, чтобы снова добавить диск в боковую панель Finder."
+                            ? L10n.tr("menubar.driveApproveDesc")
+                            : L10n.tr("menubar.driveReconnectDesc")
                     )
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    Button(model.fileProviderStatus == .needsUserApproval ? "Открыть Системные настройки" : "Подключить диск в Finder") {
+                    Button(model.fileProviderStatus == .needsUserApproval ? L10n.tr("onboarding.openSystemSettings") : L10n.tr("menubar.connectDrive")) {
                         dismiss()
                         Task {
                             if model.fileProviderStatus == .needsUserApproval {
@@ -114,11 +115,11 @@ struct MenuBarContentView: View {
             } else if !model.activeTransfers.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("Активные передачи (\(model.activeTransfers.count))")
+                        Text(L10n.tr("menubar.activeTransfers", Int64(model.activeTransfers.count)))
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Button("Отменить все") {
+                        Button(L10n.tr("menubar.cancelAll")) {
                             Task { await model.transferEngine.cancelAllActive() }
                         }
                         .buttonStyle(.link)
@@ -160,14 +161,14 @@ struct MenuBarContentView: View {
                         if model.isSyncingManifest {
                             ProgressView()
                                 .controlSize(.mini)
-                            Text("Синхронизация с Telegram…")
+                            Text(L10n.tr("menubar.syncing"))
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(.secondary)
                         } else {
                             Image(systemName: "checkmark.circle.fill")
                                 .foregroundStyle(.green)
                                 .font(.system(size: 13))
-                            Text("Все файлы синхронизированы")
+                            Text(L10n.tr("menubar.allSynced"))
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(.primary)
                         }
@@ -175,7 +176,7 @@ struct MenuBarContentView: View {
 
                     let cloudSize = ByteCountFormatter.string(fromByteCount: model.storageStats.totalCloudBytes, countStyle: .file)
                     let cacheSize = ByteCountFormatter.string(fromByteCount: model.storageStats.cachedBytes, countStyle: .file)
-                    Text("\(model.storageStats.totalFiles) файлов · \(cloudSize) · кэш \(cacheSize)")
+                    Text(L10n.tr("menubar.statsLine", L10n.filesCount(model.storageStats.totalFiles), cloudSize, cacheSize))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .padding(.leading, 20)
@@ -191,14 +192,14 @@ struct MenuBarContentView: View {
                         .font(.system(size: 14))
                         .foregroundStyle(Color.accentColor)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("Доступна версия \(update.version.description)")
+                        Text(L10n.tr("menubar.updateAvailable", update.version.description))
                             .font(.system(size: 12, weight: .semibold))
-                        Text("Нажмите, чтобы обновиться")
+                        Text(L10n.tr("menubar.clickToUpdate"))
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Обновить") {
+                    Button(L10n.tr("common.update")) {
                         model.selectedSettingsTab = .general
                         model.showUpdateSheet = true
                         openMainWindow()
@@ -219,8 +220,8 @@ struct MenuBarContentView: View {
                     MenuBarActionRow(
                         icon: "folder.fill",
                         title: model.fileProviderStatus == .needsUserApproval
-                            ? "Включить диск в Finder…"
-                            : "Открыть Folded Cloud в Finder"
+                            ? L10n.tr("menubar.enableInFinder")
+                            : L10n.tr("menubar.openInFinder")
                     ) {
                         dismiss()
                         Task {
@@ -232,26 +233,26 @@ struct MenuBarContentView: View {
                         }
                     }
 
-                    MenuBarActionRow(icon: "arrow.triangle.2.circlepath", title: "Синхронизировать сейчас") {
+                    MenuBarActionRow(icon: "arrow.triangle.2.circlepath", title: L10n.tr("menubar.syncNow")) {
                         Task { await model.syncNow() }
                     }
 
-                    MenuBarActionRow(icon: "folder.badge.gearshape", title: "Зеркала папок…") {
+                    MenuBarActionRow(icon: "folder.badge.gearshape", title: L10n.tr("menubar.mirrors")) {
                         model.selectedSettingsTab = .mirrors
                         openMainWindow()
                     }
 
-                    MenuBarActionRow(icon: "gearshape", title: "Настройки…") {
+                    MenuBarActionRow(icon: "gearshape", title: L10n.tr("menubar.settings")) {
                         model.selectedSettingsTab = .general
                         openMainWindow()
                     }
 
-                    MenuBarActionRow(icon: "questionmark.circle", title: "Справка и частые вопросы…") {
+                    MenuBarActionRow(icon: "questionmark.circle", title: L10n.tr("menubar.help")) {
                         model.showHelpSheet = true
                         openMainWindow()
                     }
                 } else {
-                    MenuBarActionRow(icon: "person.badge.key", title: "Войти в аккаунт…") {
+                    MenuBarActionRow(icon: "person.badge.key", title: L10n.tr("menubar.signIn")) {
                         openMainWindow()
                     }
                 }
@@ -259,7 +260,7 @@ struct MenuBarContentView: View {
                 Divider()
                     .padding(.vertical, 4)
 
-                MenuBarActionRow(icon: "power", title: "Завершить Folded Cloud", isDestructive: true) {
+                MenuBarActionRow(icon: "power", title: L10n.tr("menubar.quit"), isDestructive: true) {
                     dismiss()
                     NSApp.terminate(nil)
                 }

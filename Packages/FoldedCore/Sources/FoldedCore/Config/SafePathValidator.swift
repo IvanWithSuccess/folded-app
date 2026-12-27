@@ -11,17 +11,17 @@ public enum MirrorPathValidationError: Error, LocalizedError, Equatable, Sendabl
     public var errorDescription: String? {
         switch self {
         case .emptyPath:
-            return "Не выбран путь к локальной папке."
+            return L10n.tr("error.path.empty")
         case .symbolicLinkNotAllowed:
-            return "Нельзя использовать символическую ссылку в качестве папки зеркала."
+            return L10n.tr("error.path.symlink")
         case .protectedSystemLocation(let path):
-            return "Нельзя зеркалировать системную или корневую папку «\(path)». Выберите конкретную рабочую папку (например, внутри «Документы» или «Рабочий стол»)."
+            return L10n.tr("error.path.systemDir", path)
         case .overlapsAppInternalData:
-            return "Нельзя зеркалировать служебный каталог Folded Cloud — это вызовет бесконечный цикл синхронизации."
+            return L10n.tr("error.path.internalContainer")
         case .overlapsCloudStorage:
-            return "Нельзя зеркалировать папку виртуальных облачных дисков (CloudStorage / Folded Cloud / iCloud Drive) — это вызовет бесконечный цикл синхронизации."
+            return L10n.tr("error.path.cloudStorage")
         case .overlapsExistingMirror(let existing):
-            return "Выбранная папка пересекается с уже настроенным зеркалом «\(URL(fileURLWithPath: existing).lastPathComponent)»."
+            return L10n.tr("error.path.overlapping", URL(fileURLWithPath: existing).lastPathComponent)
         }
     }
 }

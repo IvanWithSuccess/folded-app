@@ -3,6 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "FoldedCore",
+    defaultLocalization: "en",
     platforms: [
         .macOS(.v14)
     ],
@@ -20,6 +21,9 @@ let package = Package(
             name: "FoldedCore",
             dependencies: [
                 .product(name: "GRDB", package: "GRDB.swift")
+            ],
+            resources: [
+                .process("Resources")
             ],
             swiftSettings: [
                 .swiftLanguageMode(.v6)

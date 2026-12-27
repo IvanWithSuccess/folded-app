@@ -28,9 +28,9 @@ struct FileVersionHistoryView: View {
                     .frame(width: 34, height: 34)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("История версий")
+                    Text(L10n.tr("versions.title"))
                         .font(.system(size: 14, weight: .semibold))
-                    Text("\(currentTitle) · \(versions.count) верс.")
+                    Text("\(currentTitle) · \(L10n.versionsCount(versions.count))")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -39,7 +39,7 @@ struct FileVersionHistoryView: View {
 
                 Spacer()
 
-                Button("Готово") {
+                Button(L10n.tr("common.done")) {
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
@@ -51,9 +51,9 @@ struct FileVersionHistoryView: View {
 
             if versions.isEmpty {
                 ContentUnavailableView(
-                    "Версии не найдены",
+                    L10n.tr("versions.noneTitle"),
                     systemImage: "clock.arrow.circlepath",
-                    description: Text("Для этого файла пока нет сохранённых версий.")
+                    description: Text(L10n.tr("versions.noneDesc"))
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -104,7 +104,7 @@ struct FileVersionHistoryView: View {
                         .font(.system(size: 12.5, weight: .medium))
                         .lineLimit(1)
                     if ver.isCurrentVersion {
-                        Text("Текущая")
+                        Text(L10n.tr("versions.current"))
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(.green)
                             .padding(.horizontal, 6)
@@ -137,7 +137,7 @@ struct FileVersionHistoryView: View {
                 HStack(spacing: 6) {
                     Button {
                         busyVersionID = ver.id
-                        statusNote = "Скачивание версии v\(ver.versionNumber) для просмотра…"
+                        statusNote = L10n.tr("versions.downloadingPreview", Int64(ver.versionNumber))
                         Task {
                             await model.previewFileVersion(ver)
                             busyVersionID = nil
@@ -147,7 +147,7 @@ struct FileVersionHistoryView: View {
                         Image(systemName: "eye")
                     }
                     .buttonStyle(.bordered)
-                    .help("Просмотреть версию v\(ver.versionNumber) без изменения текущего файла")
+                    .help(L10n.tr("versions.previewHelp", Int64(ver.versionNumber)))
 
                     Button {
                         exportCopy(of: ver)
@@ -155,17 +155,17 @@ struct FileVersionHistoryView: View {
                         Image(systemName: "square.and.arrow.down")
                     }
                     .buttonStyle(.bordered)
-                    .help("Сохранить копию версии v\(ver.versionNumber) на Mac…")
+                    .help(L10n.tr("versions.exportHelp", Int64(ver.versionNumber)))
 
                     if !ver.isCurrentVersion {
-                        Button("Восстановить") {
+                        Button(L10n.tr("common.restore")) {
                             busyVersionID = ver.id
-                            statusNote = "Восстановление версии v\(ver.versionNumber)…"
+                            statusNote = L10n.tr("versions.restoring", Int64(ver.versionNumber))
                             Task {
                                 _ = await model.restoreFileVersion(ver)
                                 reloadVersions()
                                 busyVersionID = nil
-                                statusNote = "Версия v\(ver.versionNumber) сделана текущей."
+                                statusNote = L10n.tr("versions.restoredNote", Int64(ver.versionNumber))
                             }
                         }
                         .buttonStyle(.borderedProminent)
@@ -193,11 +193,11 @@ struct FileVersionHistoryView: View {
         panel.nameFieldStringValue = ext.isEmpty ? "\(stem)-v\(ver.versionNumber)" : "\(stem)-v\(ver.versionNumber).\(ext)"
         if panel.runModal() == .OK, let dest = panel.url {
             busyVersionID = ver.id
-            statusNote = "Сохранение копии v\(ver.versionNumber)…"
+            statusNote = L10n.tr("versions.savingCopy", Int64(ver.versionNumber))
             Task {
                 await model.exportFileVersion(ver, to: dest)
                 busyVersionID = nil
-                statusNote = "Копия v\(ver.versionNumber) сохранена."
+                statusNote = L10n.tr("versions.savedCopy", Int64(ver.versionNumber))
             }
         }
     }
@@ -236,14 +236,14 @@ struct MirrorVersionsBrowserSheet: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("История версий · \(mirrorName)")
+                    Text(L10n.tr("versions.mirrorTitle", mirrorName))
                         .font(.system(size: 14, weight: .semibold))
-                    Text("Выберите файл, чтобы посмотреть или откатить прошлые версии.")
+                    Text(L10n.tr("versions.mirrorSubtitle"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Готово") { dismiss() }
+                Button(L10n.tr("common.done")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, 20)
@@ -252,12 +252,12 @@ struct MirrorVersionsBrowserSheet: View {
             Divider()
 
             HStack(spacing: 10) {
-                TextField("Поиск файла в зеркале…", text: $searchText)
+                TextField(L10n.tr("versions.searchPlaceholder"), text: $searchText)
                     .textFieldStyle(.roundedBorder)
 
                 Picker("", selection: $onlyMultiVersion) {
-                    Text("С историей (\(multiVersionCount))").tag(true)
-                    Text("Все файлы (\(entries.count))").tag(false)
+                    Text(L10n.tr("versions.filterWithHistory", Int64(multiVersionCount))).tag(true)
+                    Text(L10n.tr("versions.filterAllFiles", Int64(entries.count))).tag(false)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -270,12 +270,12 @@ struct MirrorVersionsBrowserSheet: View {
 
             if filteredEntries.isEmpty {
                 ContentUnavailableView(
-                    onlyMultiVersion ? "Пока нет файлов с историей" : "Файлы не найдены",
+                    onlyMultiVersion ? L10n.tr("versions.emptyHistoryTitle") : L10n.tr("versions.emptySearchTitle"),
                     systemImage: "clock.arrow.circlepath",
                     description: Text(
                         onlyMultiVersion
-                            ? "Когда файл в зеркале изменится, предыдущая версия автоматически сохранится здесь."
-                            : "Попробуйте изменить поисковый запрос."
+                            ? L10n.tr("versions.emptyHistoryDesc")
+                            : L10n.tr("versions.emptySearchDesc")
                     )
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -302,7 +302,7 @@ struct MirrorVersionsBrowserSheet: View {
 
                                 Spacer(minLength: 8)
 
-                                Text("\(entry.versionCount) верс.")
+                                Text(L10n.versionsCount(entry.versionCount))
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(entry.versionCount > 1 ? Color.accentColor : Color.secondary)
                                     .padding(.horizontal, 8)
@@ -312,7 +312,7 @@ struct MirrorVersionsBrowserSheet: View {
                                         in: Capsule()
                                     )
 
-                                Button("Версии…") {
+                                Button(L10n.tr("versions.buttonEllipsis")) {
                                     selectedFile = entry.file
                                 }
                                 .buttonStyle(.bordered)

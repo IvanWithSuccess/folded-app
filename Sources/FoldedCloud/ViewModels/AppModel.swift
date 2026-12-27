@@ -16,10 +16,10 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .general: return "Основные"
-        case .storage: return "Хранилище"
-        case .mirrors: return "Зеркала"
-        case .security: return "Шифрование"
+        case .general: return L10n.tr("tab.general")
+        case .storage: return L10n.tr("tab.storage")
+        case .mirrors: return L10n.tr("tab.mirrors")
+        case .security: return L10n.tr("tab.security")
         }
     }
 
@@ -551,7 +551,7 @@ public final class AppModel {
         transfers = []
         attemptedThumbnailIDs.removeAll()
         reloadStats()
-        showBanner("Вы вышли из аккаунта Telegram")
+        showBanner(L10n.tr("banner.signedOut"))
     }
 
     // MARK: - E2EE Vault & Recovery Key
@@ -579,7 +579,7 @@ public final class AppModel {
         if enabled {
             do {
                 try setupE2EEKey()
-                showBanner("Сквозное шифрование AES-256 включено")
+                showBanner(L10n.tr("banner.e2eeEnabled"))
             } catch {
                 showBanner(error.localizedDescription, isError: true)
             }
@@ -587,13 +587,13 @@ public final class AppModel {
             isE2EEEnabled = false
             try? database.setSetting(key: "e2ee_enabled", value: "0")
             await transferEngine.updateEncryption(enabled: false, masterKey: nil)
-            showBanner("Шифрование отключено для новых загрузок")
+            showBanner(L10n.tr("banner.e2eeDisabled"))
         }
     }
 
     public func revealRecoveryKeyWithTouchID() async -> String? {
         do {
-            try await keychain.authenticateWithBiometrics(reason: "Просмотр ключа восстановления Folded Cloud")
+            try await keychain.authenticateWithBiometrics(reason: L10n.tr("keychain.revealReason"))
             let key = try keychain.loadMasterKey()
             return KeychainVault.exportRecoveryKey(key)
         } catch {
@@ -610,7 +610,7 @@ public final class AppModel {
         Task {
             await transferEngine.updateEncryption(enabled: true, masterKey: key)
         }
-        showBanner("Ключ восстановления успешно импортирован")
+        showBanner(L10n.tr("banner.keyImported"))
     }
 
     // MARK: - Cloud Thumbnails for Finder (NSFileProviderThumbnailing)
@@ -665,7 +665,7 @@ public final class AppModel {
 
     private func startIPCServer() {
         let server = AppGroupIPCServer(database: database, hostLockURL: paths.hostLockURL) { [weak self] request, progress in
-            guard let self else { return .error("Приложение недоступно.") }
+            guard let self else { return .error(L10n.tr("ipc.err.appUnavailable")) }
             return try await self.handleIPCRequest(request, reportProgress: progress)
         }
         server.start()
@@ -683,7 +683,7 @@ public final class AppModel {
 
         case .fetchFile(let fileID, let destinationPath):
             guard SafePathValidator.isPathInside(directory: paths.tempDirectory, candidatePath: destinationPath) else {
-                return .error("Отказано в доступе: путь назначения выходит за пределы временного каталога.")
+                return .error(L10n.tr("ipc.err.destOutsideTemp"))
             }
             let destURL = URL(fileURLWithPath: destinationPath)
             let localURL = try await transferEngine.downloadFile(
@@ -701,7 +701,7 @@ public final class AppModel {
 
         case .uploadFile(let sourcePath, let parentFolderID, let fileName, let replacingFileID):
             guard SafePathValidator.isPathInside(directory: paths.tempDirectory, candidatePath: sourcePath) else {
-                return .error("Отказано в доступе: исходный файл находится вне временного каталога IPC.")
+                return .error(L10n.tr("ipc.err.srcOutsideTemp"))
             }
             let cleanName = SafePathValidator.sanitizeFileName(fileName, fallback: "File")
             let record = try await transferEngine.uploadFile(
@@ -853,7 +853,7 @@ public final class AppModel {
 
     public func cloudFolderDisplayName(for folderID: String) -> String {
         guard let chain = try? database.folderPath(for: folderID), !chain.isEmpty else {
-            return "Папка в облаке"
+            return L10n.tr("common.cloudFolder")
         }
         return chain.map(\.name).joined(separator: " / ")
     }
@@ -904,7 +904,7 @@ public final class AppModel {
             await mirrorEngine.triggerInitialScan(for: rule)
             reloadMirrors()
             reloadStats()
-            showBanner("Зеркало для «\(localURL.lastPathComponent)» запущено")
+            showBanner(L10n.tr("banner.mirrorStarted", localURL.lastPathComponent))
         } catch {
             showBanner(error.localizedDescription, isError: true)
         }
@@ -943,9 +943,9 @@ public final class AppModel {
             await mirrorEngine.syncWithCloudFolderStates()
             await mirrorEngine.triggerInitialScan(for: rule)
             reloadDaemonState()
-            showBanner("Папка зеркала восстановлена из Корзины, синхронизация возобновлена")
+            showBanner(L10n.tr("banner.mirrorRestored"))
         } catch {
-            showBanner("Не удалось восстановить папку: \(error.localizedDescription)", isError: true)
+            showBanner(L10n.tr("banner.mirrorRestoreFailed", error.localizedDescription), isError: true)
         }
     }
 
@@ -967,7 +967,7 @@ public final class AppModel {
             )
             NSWorkspace.shared.open(localURL)
         } catch {
-            showBanner("Не удалось открыть версию v\(version.versionNumber): \(error.localizedDescription)", isError: true)
+            showBanner(L10n.tr("banner.versionOpenFailed", Int64(version.versionNumber), error.localizedDescription), isError: true)
         }
     }
 
@@ -979,9 +979,9 @@ public final class AppModel {
                 priority: .userInteractive
             )
             NSWorkspace.shared.activateFileViewerSelecting([destURL])
-            showBanner("Копия версии v\(version.versionNumber) сохранена")
+            showBanner(L10n.tr("banner.versionSaved", Int64(version.versionNumber)))
         } catch {
-            showBanner("Ошибка сохранения копии: \(error.localizedDescription)", isError: true)
+            showBanner(L10n.tr("banner.versionSaveFailed", error.localizedDescription), isError: true)
         }
     }
 
@@ -994,10 +994,10 @@ public final class AppModel {
             await manifestSync.schedulePushManifest()
             await mirrorEngine.applyRestoredVersionToMirrors(file: restored)
             reloadDaemonState()
-            showBanner("Версия v\(restored.versionNumber) файла «\(restored.name)» восстановлена")
+            showBanner(L10n.tr("banner.versionRestored", Int64(restored.versionNumber), restored.name))
             return restored
         } catch {
-            showBanner("Ошибка восстановления версии: \(error.localizedDescription)", isError: true)
+            showBanner(L10n.tr("banner.versionRestoreFailed", error.localizedDescription), isError: true)
             return nil
         }
     }
@@ -1111,14 +1111,14 @@ public final class AppModel {
                 }
             } else if manual {
                 updateState = .upToDate(lastChecked: Date())
-                showBanner("Установлена последняя версия Folded Cloud (\(config.appVersion))")
+                showBanner(L10n.tr("banner.upToDate", config.appVersion))
             } else if case .idle = updateState {
                 updateState = .upToDate(lastChecked: Date())
             }
         } catch {
             if manual {
                 updateState = .failed(error.localizedDescription)
-                showBanner("Не удалось проверить обновления: \(error.localizedDescription)", isError: true)
+                showBanner(L10n.tr("banner.updateCheckFailed", error.localizedDescription), isError: true)
             }
         }
     }
@@ -1197,13 +1197,13 @@ public final class AppModel {
         maxCacheGB = 10.0
         customChunkLimitGB = (userProfile?.isPremium == true) ? 3.9 : 1.9
         await savePerformanceSettings()
-        showBanner("Настройки сброшены по умолчанию")
+        showBanner(L10n.tr("banner.settingsReset"))
     }
 
     public func clearLocalCache() async {
         try? await cacheManager.clearAllCache()
         reloadStats()
-        showBanner("Локальный кэш очищен")
+        showBanner(L10n.tr("banner.cacheCleared"))
     }
 
     public func syncNow() async {
@@ -1211,7 +1211,7 @@ public final class AppModel {
         defer { isSyncingManifest = false }
         await refreshStorageHubHealth()
         if storageHubHealth.isInaccessible {
-            showBanner("Канал хранилища удалён или недоступен. Выйдите из аккаунта и выберите новое хранилище при входе.", isError: true)
+            showBanner(L10n.tr("banner.channelUnavailable"), isError: true)
             return
         }
         do {
@@ -1228,7 +1228,7 @@ public final class AppModel {
             await registrar.signalChanges()
             reloadDaemonState()
             prefetchCloudThumbnails()
-            showBanner("Синхронизация завершена")
+            showBanner(L10n.tr("banner.syncCompleted"))
         } catch {
             showBanner(error.localizedDescription, isError: true)
         }
@@ -1244,12 +1244,12 @@ public final class AppModel {
             await refreshFileProviderStatus()
             if fileProviderStatus == .enabled {
                 await registrar.signalChanges()
-                showBanner("Диск Folded Cloud переподключён в Finder")
+                showBanner(L10n.tr("banner.driveReconnected"))
             } else {
-                showBanner("Включите расширение Folded Cloud в Системных настройках")
+                showBanner(L10n.tr("banner.enableExtensionInSettings"))
             }
         } catch {
-            showBanner("Ошибка подключения диска: \(error.localizedDescription)", isError: true)
+            showBanner(L10n.tr("banner.driveConnectError", error.localizedDescription), isError: true)
         }
     }
 
@@ -1268,11 +1268,11 @@ public final class AppModel {
             }
             refreshAutostartState()
             if enabled && autostartRequiresApproval {
-                showBanner("Подтвердите автозапуск Folded Cloud в Системных настройках → Объекты входа")
+                showBanner(L10n.tr("banner.loginItemApprove"))
             }
         } catch {
             refreshAutostartState()
-            showBanner("Автозапуск: \(error.localizedDescription)", isError: true)
+            showBanner(L10n.tr("banner.loginItemError", error.localizedDescription), isError: true)
         }
     }
 

@@ -63,36 +63,36 @@ public enum TDLibServiceError: Swift.Error, LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .notStarted: return "TDLib клиент ещё не инициализирован."
-        case .missingCredentials: return "Не заданы TELEGRAM_API_ID / TELEGRAM_API_HASH в Config/Secrets.xcconfig."
-        case .uploadFailed(let m): return "Ошибка отправки файла в Telegram: \(m)"
-        case .downloadFailed(let m): return "Ошибка загрузки файла из Telegram: \(m)"
-        case .messageHasNoDocument: return "В сообщении Telegram отсутствует документ."
-        case .cancelled: return "Операция отменена."
+        case .notStarted: return L10n.tr("td.err.notStarted")
+        case .missingCredentials: return L10n.tr("td.err.missingCredentials")
+        case .uploadFailed(let m): return L10n.tr("td.err.uploadFailed", m)
+        case .downloadFailed(let m): return L10n.tr("td.err.downloadFailed", m)
+        case .messageHasNoDocument: return L10n.tr("td.err.noDocument")
+        case .cancelled: return L10n.tr("error.cancelled")
         case .telegram(let code, let msg):
             if msg.contains("PHONE_NUMBER_INVALID") {
-                return "Неверный номер телефона. Введите номер в международном формате (например, +380…)."
+                return L10n.tr("td.err.invalidPhone")
             }
             if msg.contains("PHONE_CODE_INVALID") {
-                return "Неверный код подтверждения."
+                return L10n.tr("td.err.invalidCode")
             }
             if msg.contains("PHONE_CODE_EXPIRED") {
-                return "Срок действия кода истёк. Запросите новый код."
+                return L10n.tr("td.err.codeExpired")
             }
             if msg.contains("PASSWORD_HASH_INVALID") {
-                return "Неверный облачный пароль (2FA)."
+                return L10n.tr("td.err.invalidPassword")
             }
             if msg.contains("FLOOD_WAIT") {
-                return "Слишком много попыток входа. Подождите немного и попробуйте снова (\(msg))."
+                return L10n.tr("td.err.floodWait", msg)
             }
             if msg.contains("PHONE_NUMBER_BANNED") {
-                return "Этот номер телефона заблокирован в Telegram."
+                return L10n.tr("td.err.phoneBanned")
             }
             if msg.contains("CHANNELS_TOO_MUCH") || msg.contains("USER_CHANNELS_TOO_MUCH") {
-                return "Достигнут лимит Telegram на количество каналов и супергрупп (500 для стандартного аккаунта, 1000 для Premium). Удалите или покиньте один лишний канал/группу в Telegram и попробуйте снова, либо выберите «Избранное»."
+                return L10n.tr("td.err.channelsLimit")
             }
             if msg.contains("CHANNEL_PRIVATE") || msg.contains("CHANNEL_INVALID") || msg.contains("CHAT_ID_INVALID") || msg.contains("CHAT_WRITE_FORBIDDEN") {
-                return "Канал хранилища удалён или недоступен для записи в Telegram. Выйдите из аккаунта в Настройках и выберите новое хранилище при входе."
+                return L10n.tr("td.err.channelDeleted")
             }
             return "Telegram (\(code)): \(msg)"
         }
@@ -672,7 +672,7 @@ public actor TDLibService {
         guard let client else { throw TDLibServiceError.notStarted }
         let chat = try await client.getChat(chatId: chatID)
         guard case .chatTypeSupergroup(let sgType) = chat.type, sgType.isChannel else {
-            throw TDLibServiceError.uploadFailed("Выбранный чат не является каналом Telegram.")
+            throw TDLibServiceError.uploadFailed(L10n.tr("td.err.notAChannel"))
         }
         let sg = try await client.getSupergroup(supergroupId: sgType.supergroupId)
         let isCreatorMember: Bool = {
@@ -694,18 +694,18 @@ public actor TDLibService {
         )
         guard StorageHubPolicy.isEligiblePrivateSoloChannel(candidate) else {
             if !isCreatorMember {
-                throw TDLibServiceError.uploadFailed("Нельзя подключить чужой канал. Вы должны быть создателем канала.")
+                throw TDLibServiceError.uploadFailed(L10n.tr("td.err.notChannelCreator"))
             }
             if activeUsername?.isEmpty == false {
-                throw TDLibServiceError.uploadFailed("Нельзя подключить публичный канал (@\(activeUsername!)). Используйте закрытый приватный канал.")
+                throw TDLibServiceError.uploadFailed(L10n.tr("td.err.publicChannel", activeUsername!))
             }
             if count == 0 {
-                throw TDLibServiceError.uploadFailed("Не удалось подтвердить количество участников канала. Обновите список каналов и попробуйте снова.")
+                throw TDLibServiceError.uploadFailed(L10n.tr("td.err.unknownMemberCount"))
             }
             if count > 1 || sg.hasLinkedChat {
-                throw TDLibServiceError.uploadFailed("В канале есть другие участники (\(count)). Для безопасности подключить можно только личный закрытый канал без подписчиков.")
+                throw TDLibServiceError.uploadFailed(L10n.tr("td.err.extraMembers", Int64(count)))
             }
-            throw TDLibServiceError.uploadFailed("Канал не соответствует требованиям приватности.")
+            throw TDLibServiceError.uploadFailed(L10n.tr("td.err.notPrivateChannel"))
         }
         return TelegramChannelInfo(id: chat.id, title: chat.title)
     }
@@ -715,7 +715,7 @@ public actor TDLibService {
         guard let client, chatID != 0 else { return .unknown }
         if let savedID = try? await getSavedMessagesChatID(), chatID == savedID {
             self.monitoredSupergroupID = nil
-            return .healthy(title: "Избранное (Saved Messages)", isSavedMessages: true)
+            return .healthy(title: L10n.tr("hub.savedMessages"), isSavedMessages: true)
         }
         do {
             let chat = try await client.getChat(chatId: chatID)

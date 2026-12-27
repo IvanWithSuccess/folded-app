@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="light dark" />
-  <title>Folded Cloud — Нативный облачный диск в Finder для macOS на базе Telegram</title>
-  <meta name="description" content="Folded Cloud превращает Telegram в нативный облачный диск в Finder для macOS с шифрованием AES-256-GCM, двусторонними зеркалами, историей версий и автообновлением." />
+  <title>Folded Cloud — Native macOS Cloud Drive in Finder Backed by Telegram</title>
+  <meta name="description" content="Folded Cloud turns Telegram into a native macOS Finder cloud drive with AES-256-GCM encryption, two-way folder mirrors, version history, and verified auto-updates." />
   <link rel="icon" type="image/png" href="assets/logo.png" />
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -18,18 +18,22 @@
         <span>Folded Cloud</span>
       </a>
 
-      <nav aria-label="Основная навигация">
+      <nav aria-label="Primary navigation" data-i18n-aria="nav.aria">
         <ul class="nav-links">
-          <li><a href="#video">Видео</a></li>
-          <li><a href="#features">Возможности</a></li>
-          <li><a href="#guide">Гид по кнопкам</a></li>
-          <li><a href="#troubleshooting">Решение проблем</a></li>
+          <li><a href="#video" data-i18n="nav.video">Video</a></li>
+          <li><a href="#features" data-i18n="nav.features">Features</a></li>
+          <li><a href="#guide" data-i18n="nav.guide">Button Guide</a></li>
+          <li><a href="#troubleshooting" data-i18n="nav.troubleshooting">Troubleshooting</a></li>
         </ul>
       </nav>
 
       <div class="nav-actions">
+        <div class="lang-switch" role="group" aria-label="Website language" data-i18n-aria="nav.langAria">
+          <button type="button" class="lang-btn" data-lang="en" aria-pressed="true">EN</button>
+          <button type="button" class="lang-btn" data-lang="ru" aria-pressed="false">RU</button>
+        </div>
         <a class="btn btn-secondary btn-sm" href="https://github.com/IvanWithSuccess/folded-app" target="_blank" rel="noopener">GitHub</a>
-        <a class="btn btn-primary btn-sm" data-download-dmg href="https://github.com/IvanWithSuccess/folded-app/releases/latest">Скачать</a>
+        <a class="btn btn-primary btn-sm" data-download-dmg href="https://github.com/IvanWithSuccess/folded-app/releases/latest" data-i18n="nav.download">Download</a>
       </div>
     </div>
   </header>
@@ -38,18 +42,18 @@
     <!-- Hero -->
     <section class="hero">
       <div class="container">
-        <img class="hero-logo" src="assets/logo.png" alt="Логотип Folded Cloud" width="84" height="84" fetchpriority="high" />
-        <h1>Ваш Telegram — как нативный диск в Finder</h1>
-        <p class="hero-sub">
-          Никаких лишних окон. Folded Cloud встраивается прямо в Finder рядом с iCloud Drive,
-          шифрует файлы на MacBook ключом AES-256-GCM и тихо работает из строки меню.
+        <img class="hero-logo" src="assets/logo.png" alt="Folded Cloud Logo" data-i18n-alt="hero.logoAlt" width="84" height="84" fetchpriority="high" />
+        <h1 data-i18n="hero.title">Your Telegram — as a Native Drive in Finder</h1>
+        <p class="hero-sub" data-i18n="hero.sub">
+          No extra file manager windows. Folded Cloud integrates straight into Finder next to iCloud Drive,
+          encrypts files on your Mac with AES-256-GCM, and runs quietly from the menu bar.
         </p>
 
         <div class="hero-cta">
           <a class="btn btn-primary btn-lg" data-download-dmg href="https://github.com/IvanWithSuccess/folded-app/releases/latest">
-            Скачать для macOS <span data-release-tag>v2.0.0</span>
+            <span data-i18n="hero.downloadPrefix">Download for macOS </span><span data-release-tag>v2.0.0</span>
           </a>
-          <a class="btn btn-secondary btn-lg" href="#video">Смотреть презентацию (0:28)</a>
+          <a class="btn btn-secondary btn-lg" href="#video" data-i18n="hero.watch">Watch Presentation (0:28)</a>
         </div>
 
         <div class="hero-meta">
@@ -59,7 +63,7 @@
           <span>·</span>
           <span>AES-256-GCM E2EE</span>
           <span>·</span>
-          <span>58 доказательств Lean 4</span>
+          <span data-i18n="hero.meta4">58 Lean 4 Proofs</span>
         </div>
       </div>
     </section>
@@ -68,24 +72,24 @@
     <section id="video" class="section section-alt">
       <div class="container">
         <div class="section-head">
-          <span class="eyebrow">Видеопрезентация</span>
-          <h2>Всё о Folded Cloud за 28 секунд</h2>
-          <p>Посмотрите, как диск работает прямо в Finder, как устроены зеркала, шифрование и автообновления.</p>
+          <span class="eyebrow" data-i18n="video.eyebrow">Video Presentation</span>
+          <h2 data-i18n="video.title">Everything about Folded Cloud in 28 seconds</h2>
+          <p data-i18n="video.sub">See how the drive works directly in Finder, along with folder mirrors, end-to-end encryption, and verified auto-updates.</p>
         </div>
 
         <div class="video-frame">
           <video id="presentation-video" controls playsinline preload="metadata" poster="assets/video-poster.png">
             <source src="assets/folded-presentation.mp4" type="video/mp4" />
-            Ваш браузер не поддерживает воспроизведение MP4. <a href="assets/folded-presentation.mp4">Скачать видеопрезентацию</a>.
+            <span data-i18n-html="video.fallback">Your browser does not support MP4 playback. <a href="assets/folded-presentation.mp4">Download the video presentation</a>.</span>
           </video>
         </div>
 
-        <div class="video-chapters" role="group" aria-label="Главы видеопрезентации">
-          <button type="button" class="chapter-btn" data-time="0" aria-current="true">0:00 Обзор</button>
-          <button type="button" class="chapter-btn" data-time="4.6">0:05 Диск в Finder</button>
-          <button type="button" class="chapter-btn" data-time="9.6">0:10 Шифрование E2EE</button>
-          <button type="button" class="chapter-btn" data-time="14.6">0:15 Зеркала и версии</button>
-          <button type="button" class="chapter-btn" data-time="19.6">0:20 Меню-бар и обновления</button>
+        <div class="video-chapters" role="group" aria-label="Video chapters" data-i18n-aria="video.chaptersAria">
+          <button type="button" class="chapter-btn" data-time="0" aria-current="true" data-i18n="video.ch1">0:00 Overview</button>
+          <button type="button" class="chapter-btn" data-time="4.6" data-i18n="video.ch2">0:05 Finder Drive</button>
+          <button type="button" class="chapter-btn" data-time="9.6" data-i18n="video.ch3">0:10 E2EE Encryption</button>
+          <button type="button" class="chapter-btn" data-time="14.6" data-i18n="video.ch4">0:15 Mirrors &amp; Versions</button>
+          <button type="button" class="chapter-btn" data-time="19.6" data-i18n="video.ch5">0:20 Menu Bar &amp; Updates</button>
         </div>
       </div>
     </section>
@@ -94,41 +98,41 @@
     <section id="features" class="section">
       <div class="container">
         <div class="section-head">
-          <span class="eyebrow">Возможности</span>
-          <h2>Простота iCloud Drive и мощь Telegram</h2>
-          <p>Минимальное потребление RAM и батареи благодаря нативному коду на Swift 6 и официальному TDLib.</p>
+          <span class="eyebrow" data-i18n="feat.eyebrow">Capabilities</span>
+          <h2 data-i18n="feat.title">iCloud Drive simplicity meets Telegram scale</h2>
+          <p data-i18n="feat.sub">Minimal RAM and battery footprint thanks to native Swift 6 and the official TDLib engine.</p>
         </div>
 
         <div class="features-grid">
           <article class="feature-card">
             <div class="feature-icon" aria-hidden="true">⌘</div>
-            <h3>Нативный диск в Finder</h3>
-            <p>Файлы видны в разделе «Места», не занимают SSD до открытия, поддерживают Quick Look по пробелу, перетаскивание и стандартную Корзину macOS.</p>
+            <h3 data-i18n="feat.1.title">Native Finder Drive</h3>
+            <p data-i18n="feat.1.desc">Files appear under Locations, take zero SSD space until opened, and support Spacebar Quick Look, drag-and-drop, and standard macOS Trash.</p>
           </article>
           <article class="feature-card">
             <div class="feature-icon" aria-hidden="true">🔒</div>
-            <h3>Шифрование AES-256-GCM</h3>
-            <p>Каждый файл шифруется блоками по 1 МБ на MacBook до отправки в Telegram. Мастер-ключ хранится в Keychain и открывается только по Touch ID.</p>
+            <h3 data-i18n="feat.2.title">AES-256-GCM Encryption</h3>
+            <p data-i18n="feat.2.desc">Every file is encrypted in 1 MB blocks on your Mac before leaving the device. Your master key lives in macOS Keychain protected by Touch ID.</p>
           </article>
           <article class="feature-card">
             <div class="feature-icon" aria-hidden="true">⇄</div>
-            <h3>Двусторонние зеркала и версии</h3>
-            <p>Свяжите локальную папку с облаком на одном или нескольких Mac. Сверка по SHA-256, конфликт-копии без потерь и откат на любую прошлую версию.</p>
+            <h3 data-i18n="feat.3.title">Two-Way Mirrors &amp; Versions</h3>
+            <p data-i18n="feat.3.desc">Link any local folder to the cloud across one or multiple Macs. SHA-256 verification, lossless conflict copies, and one-click rollback to any version.</p>
           </article>
           <article class="feature-card">
             <div class="feature-icon" aria-hidden="true">🛡</div>
-            <h3>Контроль приватности канала</h3>
-            <p>Подключаются только личные закрытые каналы без других подписчиков. Если кто-то добавится или канал станет публичным — сразу придёт предупреждение.</p>
+            <h3 data-i18n="feat.4.title">Channel Privacy Guard</h3>
+            <p data-i18n="feat.4.desc">Only private channels owned by you with zero extra members can be connected. If someone joins or a public username is added, you get an immediate alert.</p>
           </article>
           <article class="feature-card">
             <div class="feature-icon" aria-hidden="true">∞</div>
-            <h3>Файлы любого размера и v1 → v2</h3>
-            <p>Автонарезка до 1.9 ГБ (или 3.9 ГБ с Premium) без нагрузки на память. Старые файлы и манифест первой версии Folded v1 мигрируют автоматически.</p>
+            <h3 data-i18n="feat.5.title">Any File Size &amp; v1 → v2</h3>
+            <p data-i18n="feat.5.desc">Streaming chunking up to 1.9 GB (or 3.9 GB with Telegram Premium) with bounded RAM. Existing Folded v1 files and manifests migrate automatically.</p>
           </article>
           <article class="feature-card">
             <div class="feature-icon" aria-hidden="true">↻</div>
-            <h3>Автообновления с SHA-256</h3>
-            <p>Приложение само проверяет релизы на GitHub, присылает нативное уведомление macOS и устанавливает обновления после криптографической проверки SHA-256.</p>
+            <h3 data-i18n="feat.6.title">SHA-256 Verified Updates</h3>
+            <p data-i18n="feat.6.desc">Checks GitHub Releases automatically, delivers native macOS notifications, and installs updates only after verifying SHA-256 checksums.</p>
           </article>
         </div>
       </div>
@@ -138,51 +142,51 @@
     <section id="guide" class="section section-alt">
       <div class="container">
         <div class="section-head">
-          <span class="eyebrow">Подробная инструкция</span>
-          <h2>Гид по абсолютно каждой кнопке</h2>
-          <p>Нажмите на любой скриншот, чтобы увеличить его. Синие номера на картинках соответствуют пунктам описания справа.</p>
+          <span class="eyebrow" data-i18n="guide.eyebrow">Complete Manual</span>
+          <h2 data-i18n="guide.title">Guide to Every Single Button</h2>
+          <p data-i18n="guide.sub">Click any screenshot to zoom in. The blue numbered pins on each image match the items on the right.</p>
         </div>
 
         <div class="guide-controls">
           <div class="search-box">
             <span class="search-icon" aria-hidden="true">⌕</span>
-            <input id="docs-search" type="search" placeholder="Поиск по кнопкам, настройкам и проблемам (например: Touch ID, зеркало, корзина)…" aria-label="Поиск по инструкции и решениям проблем" />
+            <input id="docs-search" type="search" placeholder="Search buttons, settings, or issues (e.g. Touch ID, mirror, Trash)…" data-i18n-placeholder="guide.searchPlaceholder" aria-label="Search guide and troubleshooting" data-i18n-aria="guide.searchAria" />
           </div>
 
-          <nav class="pill-nav" aria-label="Разделы инструкции">
-            <a href="#screen-auth">1. Вход</a>
-            <a href="#screen-onboarding">2. Выбор хранилища</a>
-            <a href="#screen-finder">3. Finder</a>
-            <a href="#screen-menubar">4. Строка меню</a>
-            <a href="#screen-general">5. Основные</a>
-            <a href="#screen-storage">6. Хранилище</a>
-            <a href="#screen-mirrors">7. Зеркала</a>
-            <a href="#screen-security">8. Шифрование</a>
+          <nav class="pill-nav" aria-label="Guide sections" data-i18n-aria="guide.pillsAria">
+            <a href="#screen-auth" data-i18n="guide.pill.1">1. Sign In</a>
+            <a href="#screen-onboarding" data-i18n="guide.pill.2">2. Storage Setup</a>
+            <a href="#screen-finder" data-i18n="guide.pill.3">3. Finder</a>
+            <a href="#screen-menubar" data-i18n="guide.pill.4">4. Menu Bar</a>
+            <a href="#screen-general" data-i18n="guide.pill.5">5. General</a>
+            <a href="#screen-storage" data-i18n="guide.pill.6">6. Storage</a>
+            <a href="#screen-mirrors" data-i18n="guide.pill.7">7. Mirrors</a>
+            <a href="#screen-security" data-i18n="guide.pill.8">8. Encryption</a>
           </nav>
         </div>
 
         <div class="guide-list">
           <!-- Screen 1: Auth -->
           <article id="screen-auth" class="screen-card">
-            <button type="button" class="screen-shot-btn" data-caption="Экран входа в Telegram">
-              <img src="assets/screenshots/01-auth-login.png" alt="Скриншот экрана входа Folded Cloud с QR-кодом и переключением на телефон" loading="lazy" />
-              <span class="zoom-hint">Увеличить</span>
+            <button type="button" class="screen-shot-btn" data-caption="Telegram Sign-In Screen" data-i18n-caption="s1.caption">
+              <img src="assets/screenshots/01-auth-login.png" alt="Folded Cloud sign-in window with QR code and phone tabs" data-i18n-alt="s1.alt" loading="lazy" />
+              <span class="zoom-hint" data-i18n="guide.zoom">Zoom</span>
             </button>
             <div class="screen-info">
-              <h3>1. Экран входа в Telegram</h3>
-              <p class="screen-lead">Авторизация происходит напрямую через официальный TDLib — ваши данные никогда не проходят через сторонние серверы.</p>
+              <h3 data-i18n="s1.title">1. Telegram Sign-In Screen</h3>
+              <p class="screen-lead" data-i18n="s1.lead">Authentication goes directly through the official TDLib — your credentials and files never pass through third-party servers.</p>
               <ol class="callout-list">
                 <li class="callout-item">
                   <span class="pin-num">1</span>
-                  <div><strong>Вкладка «QR-код»</strong><span>Быстрый вход без ввода номера: откройте Telegram на телефоне → Настройки → Устройства → Подключить устройство.</span></div>
+                  <div><strong data-i18n="s1.p1.t">“QR Code” Tab</strong><span data-i18n="s1.p1.d">Fast login without typing your phone number: open Telegram on your phone → Settings → Devices → Link Desktop Device.</span></div>
                 </li>
                 <li class="callout-item">
                   <span class="pin-num">2</span>
-                  <div><strong>Вкладка «Телефон»</strong><span>Классический вход по номеру в международном формате (например <code>+380…</code>) с подтверждением кодом из Telegram.</span></div>
+                  <div><strong data-i18n="s1.p2.t">“Phone” Tab</strong><span data-i18n-html="s1.p2.d">Classic sign-in with an international phone number (e.g. <code>+1…</code>) confirmed by a Telegram verification code.</span></div>
                 </li>
                 <li class="callout-item">
                   <span class="pin-num">3</span>
-                  <div><strong>Область QR-кода и статус подтверждения</strong><span>После сканирования камеры появляется плавный индикатор «Вход подтверждён — загрузка профиля…» (занимает 2–5 секунд). Если на аккаунте включена 2FA, автоматически откроется поле облачного пароля.</span></div>
+                  <div><strong data-i18n="s1.p3.t">QR Area &amp; Confirmation Status</strong><span data-i18n="s1.p3.d">Right after scanning, a smooth indicator displays “Sign-in confirmed — loading profile…” (takes 2–5 seconds). If 2FA is enabled, the cloud password field appears automatically.</span></div>
                 </li>
               </ol>
             </div>
@@ -190,29 +194,29 @@
 
           <!-- Screen 2: Onboarding -->
           <article id="screen-onboarding" class="screen-card">
-            <button type="button" class="screen-shot-btn" data-caption="Шаг 1: Настройка хранилища и E2EE">
-              <img src="assets/screenshots/02-onboarding-storage.png" alt="Скриншот мастера настройки хранилища: приватный канал, Избранное, E2EE" loading="lazy" />
-              <span class="zoom-hint">Увеличить</span>
+            <button type="button" class="screen-shot-btn" data-caption="Step 1: Storage Hub &amp; E2EE Setup" data-i18n-caption="s2.caption">
+              <img src="assets/screenshots/02-onboarding-storage.png" alt="First-run storage setup wizard: private channel, Saved Messages, and E2EE" data-i18n-alt="s2.alt" loading="lazy" />
+              <span class="zoom-hint" data-i18n="guide.zoom">Zoom</span>
             </button>
             <div class="screen-info">
-              <h3>2. Мастер настройки при первом входе</h3>
-              <p class="screen-lead">Точка хранения выбирается один раз при входе (чтобы избежать смешивания баз разных чатов). При необходимости её можно сменить, выйдя из аккаунта.</p>
+              <h3 data-i18n="s2.title">2. First-Run Setup Wizard</h3>
+              <p class="screen-lead" data-i18n="s2.lead">Your storage hub is selected once at sign-in to keep chats cleanly isolated. You can change it anytime by signing out and back in.</p>
               <ol class="callout-list">
                 <li class="callout-item">
                   <span class="pin-num">1</span>
-                  <div><strong>Новый приватный канал (рекомендуемо)</strong><span>Приложение само создаёт строго закрытый канал без публичной ссылки и без других участников — доступ есть только у вас. Если канал с таким именем уже существует, появится подсказка.</span></div>
+                  <div><strong data-i18n="s2.p1.t">New Private Channel (Recommended)</strong><span data-i18n="s2.p1.d">Creates a strictly private channel with no public username and no other members — only you have access. If a channel with that name already exists, Folded Cloud lets you know.</span></div>
                 </li>
                 <li class="callout-item">
                   <span class="pin-num">2</span>
-                  <div><strong>Избранное / Существующий закрытый канал</strong><span>В «Избранном» файлы хранятся в Saved Messages. В «Существующем канале» отображаются <em>только</em> ваши закрытые каналы с ровно 1 участником (чужие и публичные каналы скрыты). Кнопка <code>↻</code> обновляет список. Все файлы и манифест из канала подтянутся автоматически.</span></div>
+                  <div><strong data-i18n="s2.p2.t">Saved Messages / Existing Private Channel</strong><span data-i18n-html="s2.p2.d">“Saved Messages” stores files in your personal Telegram chat. “Existing Channel” lists <em>only</em> private channels you own with exactly 1 member (public and shared channels are blocked). Click <code>↻</code> to refresh. Existing files and manifests sync automatically.</span></div>
                 </li>
                 <li class="callout-item">
                   <span class="pin-num">3</span>
-                  <div><strong>Сквозное шифрование AES-256-GCM и мастер-пароль</strong><span>Включает шифрование до отправки в Telegram. По умолчанию ключ генерируется криптостойким генератором и сохраняется в Keychain; можно также задать свой мастер-пароль (от 8 символов).</span></div>
+                  <div><strong data-i18n="s2.p3.t">AES-256-GCM E2EE &amp; Master Password</strong><span data-i18n="s2.p3.d">Enables encryption before files leave your Mac. By default a cryptographically random 256-bit key is generated and stored in Keychain; you can also derive it from your own master password (8+ chars).</span></div>
                 </li>
                 <li class="callout-item">
                   <span class="pin-num">4</span>
-                  <div><strong>Кнопка «Продолжить» → Шаг подключения Finder</strong><span>Создаёт/подключает хранилище, синхронизирует файлы и переходит к шагу включения диска в Системных настройках macOS (кнопки «Открыть Системные настройки», «Проверить» и «Открыть диск в Finder»).</span></div>
+                  <div><strong data-i18n="s2.p4.t">“Continue” Button → Finder Activation Step</strong><span data-i18n="s2.p4.d">Connects the storage hub, syncs your files, and guides you through enabling the Finder extension in macOS System Settings (“Open System Settings”, “Check”, and “Open Drive in Finder”).</span></div>
                 </li>
               </ol>
             </div>
@@ -220,29 +224,29 @@
 
           <!-- Screen 3: Finder -->
           <article id="screen-finder" class="screen-card">
-            <button type="button" class="screen-shot-btn" data-caption="Виртуальный диск Folded Cloud в Finder">
-              <img src="assets/screenshots/03-finder-disk.png" alt="Скриншот диска Folded Cloud в боковой панели Finder" loading="lazy" />
-              <span class="zoom-hint">Увеличить</span>
+            <button type="button" class="screen-shot-btn" data-caption="Folded Cloud Virtual Drive in Finder" data-i18n-caption="s3.caption">
+              <img src="assets/screenshots/03-finder-disk.png" alt="Folded Cloud virtual drive inside macOS Finder sidebar" data-i18n-alt="s3.alt" loading="lazy" />
+              <span class="zoom-hint" data-i18n="guide.zoom">Zoom</span>
             </button>
             <div class="screen-info">
-              <h3>3. Виртуальный диск в Finder</h3>
-              <p class="screen-lead">Вся ежедневная работа с файлами происходит в обычном Finder — копирование, переименование, папки, теги и Quick Look.</p>
+              <h3 data-i18n="s3.title">3. Virtual Drive in Finder</h3>
+              <p class="screen-lead" data-i18n="s3.lead">All daily file work happens natively inside Finder — copy, move, rename, folders, Finder tags, and Quick Look.</p>
               <ol class="callout-list">
                 <li class="callout-item">
                   <span class="pin-num">1</span>
-                  <div><strong>Диск «Folded Cloud» в разделе «Места»</strong><span>Появляется рядом с iCloud Drive. Перетащите сюда любые файлы или папки — они автоматически разобьются на части, зашифруются и загрузятся в Telegram.</span></div>
+                  <div><strong data-i18n="s3.p1.t">“Folded Cloud” Drive under Locations</strong><span data-i18n="s3.p1.d">Appears right next to iCloud Drive. Drag any files or folders here — they are automatically chunked, encrypted, and uploaded to Telegram.</span></div>
                 </li>
                 <li class="callout-item">
                   <span class="pin-num">2</span>
-                  <div><strong>Иконка облака (файл не занимает SSD)</strong><span>Файл хранится в Telegram и не занимает место на диске. При двойном клике или нажатии Пробела (Quick Look) он мгновенно скачивается и расшифровывается.</span></div>
+                  <div><strong data-i18n="s3.p2.t">Cloud Icon (Zero SSD Space Used)</strong><span data-i18n="s3.p2.d">The file lives in Telegram without consuming local SSD space. Double-click or press Spacebar (Quick Look) to download and decrypt on demand.</span></div>
                 </li>
                 <li class="callout-item">
                   <span class="pin-num">3</span>
-                  <div><strong>Локально скачанный файл и «Удалить загрузку»</strong><span>Чтобы освободить место на SSD вручную, нажмите правой кнопкой по файлу в Finder → «Удалить загрузку». Копия в Telegram при этом сохранится.</span></div>
+                  <div><strong data-i18n="s3.p3.t">Locally Cached File &amp; “Remove Download”</strong><span data-i18n="s3.p3.d">To free up SSD space manually, right-click any downloaded file in Finder → “Remove Download”. Your copy in Telegram remains safely stored.</span></div>
                 </li>
                 <li class="callout-item">
                   <span class="pin-num">4</span>
-                  <div><strong>Нативный статус офлайн (как Google Drive)</strong><span>Если закрыть Folded Cloud, Finder сразу покажет баннер «Синхронизацию этих файлов можно выполнять, только если запущен Folded Cloud» — уже скачанные файлы останутся доступны, а зависших загрузок не будет.</span></div>
+                  <div><strong data-i18n="s3.p4.t">Native Offline Banner (Like Google Drive)</strong><span data-i18n="s3.p4.d">When Folded Cloud is quit, Finder immediately shows “Syncing these files requires Folded Cloud to be running” — already downloaded files remain readable with zero stuck downloads.</span></div>
                 </li>
               </ol>
             </div>
@@ -250,33 +254,33 @@
 
           <!-- Screen 4: Menu Bar -->
           <article id="screen-menubar" class="screen-card">
-            <button type="button" class="screen-shot-btn" data-caption="Агент Folded Cloud в верхней строке меню macOS">
-              <img src="assets/screenshots/04-menubar-agent.png" alt="Скриншот выпадающего меню Folded Cloud в строке меню macOS" loading="lazy" />
-              <span class="zoom-hint">Увеличить</span>
+            <button type="button" class="screen-shot-btn" data-caption="Folded Cloud Menu Bar Agent" data-i18n-caption="s4.caption">
+              <img src="assets/screenshots/04-menubar-agent.png" alt="Folded Cloud dropdown menu in macOS menu bar" data-i18n-alt="s4.alt" loading="lazy" />
+              <span class="zoom-hint" data-i18n="guide.zoom">Zoom</span>
             </button>
             <div class="screen-info">
-              <h3>4. Агент в верхней строке меню (Menu Bar)</h3>
-              <p class="screen-lead">Когда окно настроек закрыто, иконка из Dock исчезает — Folded Cloud остаётся в верхней панели macOS.</p>
+              <h3 data-i18n="s4.title">4. Menu Bar Agent</h3>
+              <p class="screen-lead" data-i18n="s4.lead">When the Settings window is closed, Folded Cloud disappears from the Dock and stays quietly in the macOS menu bar.</p>
               <ol class="callout-list">
                 <li class="callout-item">
                   <span class="pin-num">1</span>
-                  <div><strong>Цветная точка статуса</strong><span>Зелёная — всё синхронизировано; синяя — идёт передача файлов; оранжевая — нужно включить расширение в Finder; красная — проблема безопасности или канал удалён.</span></div>
+                  <div><strong data-i18n="s4.p1.t">Colored Status Dot</strong><span data-i18n="s4.p1.d">Green — all synced; Blue — active transfers; Orange — Finder extension needs enabling; Red — channel privacy alert or deleted channel.</span></div>
                 </li>
                 <li class="callout-item">
                   <span class="pin-num">2</span>
-                  <div><strong>Активные передачи, кнопки «×» и «Отменить все»</strong><span>Показывают прогресс скачиваний и выгрузок в реальном времени. Кнопка <code>×</code> мгновенно отменяет конкретную передачу в TDLib и Finder; «Отменить все» останавливает всю очередь.</span></div>
+                  <div><strong data-i18n="s4.p2.t">Active Transfers, “×” and “Cancel All”</strong><span data-i18n-html="s4.p2.d">Displays live upload/download progress. Clicking <code>×</code> cancels that transfer immediately in both TDLib and Finder; “Cancel All” stops the entire queue.</span></div>
                 </li>
                 <li class="callout-item">
                   <span class="pin-num">3</span>
-                  <div><strong>Баннер нового обновления</strong><span>Появляется при выходе свежего релиза на GitHub. Кнопка «Обновить» открывает окно с описанием изменений и установкой в один клик.</span></div>
+                  <div><strong data-i18n="s4.p3.t">New Update Banner</strong><span data-i18n="s4.p3.d">Appears automatically when a new GitHub release ships. “Update” opens release notes and one-click installation.</span></div>
                 </li>
                 <li class="callout-item">
                   <span class="pin-num">4</span>
-                  <div><strong>Быстрые действия</strong><span>«Открыть Folded Cloud в Finder» (<code>⇧⌘F</code>), «Синхронизировать сейчас» (<code>⌘R</code>), «Зеркала папок…», «Настройки…» и «Справка и частые вопросы…».</span></div>
+                  <div><strong data-i18n="s4.p4.t">Quick Actions</strong><span data-i18n-html="s4.p4.d">“Open Folded Cloud in Finder” (<code>⇧⌘F</code>), “Sync Now” (<code>⌘R</code>), “Folder Mirrors…”, “Settings…”, and “Help &amp; FAQ…”.</span></div>
                 </li>
                 <li class="callout-item">
                   <span class="pin-num">5</span>
-                  <div><strong>Кнопка «Завершить Folded Cloud»</strong><span>Корректно переводит диск в офлайн-режим, останавливает зеркала, сохраняет базу TDLib и завершает агент без зависаний.</span></div>
+                  <div><strong data-i18n="s4.p5.t">“Quit Folded Cloud” Button</strong><span data-i18n="s4.p5.d">Cleanly puts the Finder drive offline, stops mirrors, flushes TDLib state, and exits without hanging.</span></div>
                 </li>
               </ol>
             </div>
@@ -284,37 +288,37 @@
 
           <!-- Screen 5: Settings General -->
           <article id="screen-general" class="screen-card">
-            <button type="button" class="screen-shot-btn" data-caption="Настройки → Основные">
-              <img src="assets/screenshots/05-settings-general.png" alt="Скриншот вкладки Основные в настройках Folded Cloud" loading="lazy" />
-              <span class="zoom-hint">Увеличить</span>
+            <button type="button" class="screen-shot-btn" data-caption="Settings → General" data-i18n-caption="s5.caption">
+              <img src="assets/screenshots/05-settings-general.png" alt="Folded Cloud Settings General tab" data-i18n-alt="s5.alt" loading="lazy" />
+              <span class="zoom-hint" data-i18n="guide.zoom">Zoom</span>
             </button>
             <div class="screen-info">
-              <h3>5. Настройки → Основные</h3>
-              <p class="screen-lead">Главный пульт управления диском, аккаунтом, автозапуском и автообновлениями.</p>
+              <h3 data-i18n="s5.title">5. Settings → General</h3>
+              <p class="screen-lead" data-i18n="s5.lead">Central dashboard for your Finder drive, Telegram account, Launch at Login, and App Updates.</p>
               <ol class="callout-list">
                 <li class="callout-item">
                   <span class="pin-num">1</span>
-                  <div><strong>Верхняя панель: вкладки, «Finder» и «?»</strong><span>Переключение между 4 вкладками настроек; синяя кнопка «Finder» мгновенно открывает диск; кнопка <code>?</code> открывает встроенную справку и FAQ.</span></div>
+                  <div><strong data-i18n="s5.p1.t">Toolbar: Tabs, “Finder” and “?”</strong><span data-i18n-html="s5.p1.d">Switch between the 4 settings tabs; the blue “Finder” button jumps straight to your drive; <code>?</code> opens the built-in Help &amp; FAQ window.</span></div>
                 </li>
                 <li class="callout-item">
                   <span class="pin-num">2</span>
-                  <div><strong>Карточка профиля и кнопка «Выйти»</strong><span>Показывает имя, статус Telegram Premium (лимит 3.9 ГБ вместо 1.9 ГБ). Кнопка «Выйти» очищает локальную сессию, кэш и отключает диск, не трогая ваши файлы в Telegram.</span></div>
+                  <div><strong data-i18n="s5.p2.t">Profile Card &amp; “Sign Out”</strong><span data-i18n="s5.p2.d">Displays your account name and Telegram Premium status (3.9 GB chunk limit instead of 1.9 GB). “Sign Out” clears the local session and cache without deleting files in Telegram.</span></div>
                 </li>
                 <li class="callout-item">
                   <span class="pin-num">3</span>
-                  <div><strong>«Переподключить» и «Открыть» (Диск Folded Cloud)</strong><span>«Открыть» запускает Finder на диске. «Переподключить» пересоздаёт домен File Provider, если Finder перестал обновлять список файлов.</span></div>
+                  <div><strong data-i18n="s5.p3.t">“Reconnect” &amp; “Open” (Folded Cloud Drive)</strong><span data-i18n="s5.p3.d">“Open” launches Finder in your drive. “Reconnect” re-registers the File Provider domain if Finder ever stops refreshing.</span></div>
                 </li>
                 <li class="callout-item">
                   <span class="pin-num">4</span>
-                  <div><strong>«Точка хранения в Telegram»</strong><span>Отображает активный канал или «Избранное» и бейдж безопасности («Приватный» / красный «Посторонние» / «Публичный» / «Недоступен»).</span></div>
+                  <div><strong data-i18n="s5.p4.t">“Telegram Storage Hub”</strong><span data-i18n="s5.p4.d">Shows the active private channel or Saved Messages along with its live security badge (“Private” / red “Extra Members” / “Public” / “Unavailable”).</span></div>
                 </li>
                 <li class="callout-item">
                   <span class="pin-num">5</span>
-                  <div><strong>«Синхронизировать» и «Запускать при входе в macOS»</strong><span>«Синхронизировать» принудительно подтягивает свежий манифест и файлы из канала. Тумблер автозапуска добавляет Folded Cloud в Объекты входа macOS (статус синхронизируется с Системными настройками в реальном времени).</span></div>
+                  <div><strong data-i18n="s5.p5.t">“Sync Now” &amp; “Launch at macOS Login”</strong><span data-i18n="s5.p5.d">“Sync Now” pulls the latest manifest and files from Telegram. Launch at Login registers Folded Cloud in macOS Login Items and stays synced with System Settings in real time.</span></div>
                 </li>
                 <li class="callout-item">
                   <span class="pin-num">6</span>
-                  <div><strong>Блок «Обновления приложения»</strong><span>Кнопка «Проверить» ищет новый релиз на GitHub. Два тумблера управляют фоновой проверкой с уведомлениями и автоматической установкой обновлений с проверкой SHA-256.</span></div>
+                  <div><strong data-i18n="s5.p6.t">“App Updates” Section</strong><span data-i18n="s5.p6.d">“Check” looks for new GitHub releases. Two toggles control background update notifications and automatic SHA-256 verified installation.</span></div>
                 </li>
               </ol>
             </div>
@@ -322,29 +326,29 @@
 
           <!-- Screen 6: Settings Storage -->
           <article id="screen-storage" class="screen-card">
-            <button type="button" class="screen-shot-btn" data-caption="Настройки → Хранилище">
-              <img src="assets/screenshots/06-settings-storage.png" alt="Скриншот вкладки Хранилище в настройках Folded Cloud" loading="lazy" />
-              <span class="zoom-hint">Увеличить</span>
+            <button type="button" class="screen-shot-btn" data-caption="Settings → Storage" data-i18n-caption="s6.caption">
+              <img src="assets/screenshots/06-settings-storage.png" alt="Folded Cloud Settings Storage tab" data-i18n-alt="s6.alt" loading="lazy" />
+              <span class="zoom-hint" data-i18n="guide.zoom">Zoom</span>
             </button>
             <div class="screen-info">
-              <h3>6. Настройки → Хранилище</h3>
-              <p class="screen-lead">Управление объёмом локального кэша на SSD и скоростью передачи больших файлов.</p>
+              <h3 data-i18n="s6.title">6. Settings → Storage</h3>
+              <p class="screen-lead" data-i18n="s6.lead">Control your local SSD cache quota and transfer concurrency for large files.</p>
               <ol class="callout-list">
                 <li class="callout-item">
                   <span class="pin-num">1</span>
-                  <div><strong>«Лимит кэша на SSD» (− / +) и кнопка «Очистить»</strong><span>Задаёт максимум места (1–100 ГБ), которое могут занимать открытые файлы; старые копии удаляются автоматически по LRU. «Очистить» сразу освобождает SSD — файлы в Telegram остаются на месте.</span></div>
+                  <div><strong data-i18n="s6.p1.t">“SSD Cache Limit” (− / +) &amp; “Clear”</strong><span data-i18n="s6.p1.d">Sets the maximum disk space (1–100 GB) for opened files; older files are evicted automatically via LRU. “Clear” frees local SSD space immediately without touching Telegram.</span></div>
                 </li>
                 <li class="callout-item">
                   <span class="pin-num">2</span>
-                  <div><strong>«Потоки загрузки» (1–8)</strong><span>Сколько частей больших файлов передаются в Telegram одновременно. Значение по умолчанию <code>3</code> оптимально для большинства соединений; на гигабитном интернете можно увеличить до <code>5–6</code>.</span></div>
+                  <div><strong data-i18n="s6.p2.t">“Concurrent Streams” (1–8)</strong><span data-i18n-html="s6.p2.d">How many chunks transfer in parallel. The default <code>3</code> is ideal for most networks; on gigabit fiber you can raise it to <code>5–6</code>.</span></div>
                 </li>
                 <li class="callout-item">
                   <span class="pin-num">3</span>
-                  <div><strong>«Размер части файла»</strong><span>Максимальный размер одного фрагмента при нарезке больших файлов (500 МБ, 1 ГБ, 1.9 ГБ стандарт или 3.9 ГБ для Telegram Premium).</span></div>
+                  <div><strong data-i18n="s6.p3.t">“File Chunk Size”</strong><span data-i18n="s6.p3.d">Maximum size per chunk when splitting large files (500 MB, 1 GB, 1.9 GB standard, or 3.9 GB for Telegram Premium).</span></div>
                 </li>
                 <li class="callout-item">
                   <span class="pin-num">4</span>
-                  <div><strong>«Сбросить настройки по умолчанию»</strong><span>Возвращает лимит кэша (10 ГБ), потоки (3) и размер части к заводским значениям. Аккаунт, зеркала и ключи шифрования не затрагиваются.</span></div>
+                  <div><strong data-i18n="s6.p4.t">“Reset to Defaults”</strong><span data-i18n="s6.p4.d">Restores cache limit (10 GB), streams (3), and chunk size to factory defaults. Your account, mirrors, and encryption keys remain untouched.</span></div>
                 </li>
               </ol>
             </div>
@@ -352,29 +356,29 @@
 
           <!-- Screen 7: Settings Mirrors -->
           <article id="screen-mirrors" class="screen-card">
-            <button type="button" class="screen-shot-btn" data-caption="Настройки → Зеркала папок Mac">
-              <img src="assets/screenshots/07-settings-mirrors.png" alt="Скриншот вкладки Зеркала с активным зеркалом и статусом Папка в корзине" loading="lazy" />
-              <span class="zoom-hint">Увеличить</span>
+            <button type="button" class="screen-shot-btn" data-caption="Settings → Folder Mirrors" data-i18n-caption="s7.caption">
+              <img src="assets/screenshots/07-settings-mirrors.png" alt="Folded Cloud Settings Mirrors tab showing active mirror and Folder in Trash state" data-i18n-alt="s7.alt" loading="lazy" />
+              <span class="zoom-hint" data-i18n="guide.zoom">Zoom</span>
             </button>
             <div class="screen-info">
-              <h3>7. Настройки → Зеркала папок и История версий</h3>
-              <p class="screen-lead">Автоматическая двусторонняя синхронизация (<code>Mac ↔ Облако</code>) без распространения удалений (Option B) и защита от конфликтов по SHA-256.</p>
+              <h3 data-i18n="s7.title">7. Settings → Folder Mirrors &amp; Version History</h3>
+              <p class="screen-lead" data-i18n-html="s7.lead">Automatic two-way sync (<code>Mac ↔ Cloud</code>) with non-destructive deletes and SHA-256 conflict protection.</p>
               <ol class="callout-list">
                 <li class="callout-item">
                   <span class="pin-num">1</span>
-                  <div><strong>Кнопка «+ Добавить зеркало»</strong><span>Открывает выбор направления: <strong>«С Mac в облако…»</strong> (выбрать локальную папку и привязать к новой или существующей папке облака) и <strong>«Из облака на Mac…»</strong> (скачать уже загруженную папку на второй Mac для совместной работы).</span></div>
+                  <div><strong data-i18n="s7.p1.t">“+ Add Mirror” Button</strong><span data-i18n-html="s7.p1.d">Choose direction: <strong>“From Mac to Cloud…”</strong> (pick a local folder and bind it to a new or existing cloud folder) or <strong>“From Cloud to Mac…”</strong> (pull an existing cloud folder onto a second Mac for multi-Mac work).</span></div>
                 </li>
                 <li class="callout-item">
                   <span class="pin-num">2</span>
-                  <div><strong>Кнопки «История версий», «В Finder» и «Синхронизировать»</strong><span>«История версий» открывает список всех файлов зеркала с их версиями (<code>v1, v2, v3…</code>) — любую можно открыть для просмотра, сохранить копией или восстановить. «В Finder» открывает облачную папку, «Синхронизировать» запускает внеочередную сверку.</span></div>
+                  <div><strong data-i18n="s7.p2.t">“Version History”, “In Finder” &amp; “Sync”</strong><span data-i18n-html="s7.p2.d">“Version History” opens every file’s timeline (<code>v1, v2, v3…</code>) so you can preview, export a copy, or restore any older version. “In Finder” opens the cloud folder; “Sync” triggers an immediate pass.</span></div>
                 </li>
                 <li class="callout-item">
                   <span class="pin-num">3</span>
-                  <div><strong>Кнопки «На паузу» и «Удалить»</strong><span>«На паузу» временно останавливает отслеживание FSEvents. «Удалить» убирает только правило синхронизации — ни локальные файлы на Mac, ни файлы в Telegram не удаляются.</span></div>
+                  <div><strong data-i18n="s7.p3.t">“Pause” &amp; “Remove”</strong><span data-i18n="s7.p3.d">“Pause” temporarily stops FSEvents tracking. “Remove” deletes only the mirror rule — neither your local Mac files nor your Telegram files are deleted.</span></div>
                 </li>
                 <li class="callout-item">
                   <span class="pin-num">4</span>
-                  <div><strong>Статус «Папка в корзине» → «Восстановить» / «Убрать»</strong><span>Если удалить облачную папку зеркала в Корзину Finder, зеркало мгновенно встанет на паузу, чтобы новые правки не улетали в корзину. «Восстановить» вернёт папку и возобновит синхронизацию; при очистке Корзины правило удалится само.</span></div>
+                  <div><strong data-i18n="s7.p4.t">“Folder in Trash” → “Restore” / “Remove”</strong><span data-i18n="s7.p4.d">If you move a mirror’s cloud folder to Finder Trash, the mirror pauses immediately so new edits aren’t uploaded into Trash. “Restore” brings the folder back and resumes sync; emptying Trash auto-removes the rule.</span></div>
                 </li>
               </ol>
             </div>
@@ -382,36 +386,36 @@
 
           <!-- Screen 8: Settings Security -->
           <article id="screen-security" class="screen-card">
-            <button type="button" class="screen-shot-btn" data-caption="Настройки → Шифрование (E2EE)">
-              <img src="assets/screenshots/08-settings-security.png" alt="Скриншот вкладки Шифрование с AES-256-GCM, Touch ID и Recovery Key" loading="lazy" />
-              <span class="zoom-hint">Увеличить</span>
+            <button type="button" class="screen-shot-btn" data-caption="Settings → Encryption (E2EE)" data-i18n-caption="s8.caption">
+              <img src="assets/screenshots/08-settings-security.png" alt="Folded Cloud Settings Encryption tab with AES-256-GCM, Touch ID, and Recovery Key" data-i18n-alt="s8.alt" loading="lazy" />
+              <span class="zoom-hint" data-i18n="guide.zoom">Zoom</span>
             </button>
             <div class="screen-info">
-              <h3>8. Настройки → Шифрование (E2EE)</h3>
-              <p class="screen-lead">Полный контроль над сквозным шифрованием и переносимостью ключа между вашими MacBook.</p>
+              <h3 data-i18n="s8.title">8. Settings → Encryption (E2EE)</h3>
+              <p class="screen-lead" data-i18n="s8.lead">Full control over end-to-end encryption and transferring your key across multiple Macs.</p>
               <ol class="callout-list">
                 <li class="callout-item">
                   <span class="pin-num">1</span>
-                  <div><strong>Тумблер «Шифрование AES-256-GCM»</strong><span>Включает или выключает шифрование для <em>новых</em> загрузок. Уже зашифрованные ранее файлы продолжат автоматически расшифровываться, пока ключ есть в Keychain.</span></div>
+                  <div><strong data-i18n="s8.p1.t">“AES-256-GCM Encryption” Toggle</strong><span data-i18n-html="s8.p1.d">Enables or disables encryption for <em>new</em> uploads. Previously encrypted files continue to decrypt automatically as long as the key is in Keychain.</span></div>
                 </li>
                 <li class="callout-item">
                   <span class="pin-num">2</span>
-                  <div><strong>Кнопка «Показать (Touch ID)» / «Создать ключ»</strong><span>После подтверждения отпечатком Touch ID или паролем macOS отображает ваш 256-битный Recovery Key формата <code>XXXX-XXXX-…</code>.</span></div>
+                  <div><strong data-i18n="s8.p2.t">“Reveal (Touch ID)” / “Generate Key”</strong><span data-i18n-html="s8.p2.d">After Touch ID or macOS password verification, reveals your 256-bit Recovery Key in <code>XXXX-XXXX-…</code> format.</span></div>
                 </li>
                 <li class="callout-item">
                   <span class="pin-num">3</span>
-                  <div><strong>Кнопка «Импорт…»</strong><span>Позволяет вставить Recovery Key с другого MacBook, чтобы мгновенно получить доступ ко всем зашифрованным файлам на новом компьютере.</span></div>
+                  <div><strong data-i18n="s8.p3.t">“Import…” Button</strong><span data-i18n="s8.p3.d">Paste a Recovery Key from another Mac to unlock all encrypted cloud files immediately on a new device.</span></div>
                 </li>
                 <li class="callout-item">
                   <span class="pin-num">4</span>
-                  <div><strong>Кнопка «Копировать»</strong><span>Копирует ключ восстановления в буфер обмена. Сохраните его в менеджере паролей (например, iCloud Passwords / 1Password / Bitwarden).</span></div>
+                  <div><strong data-i18n="s8.p4.t">“Copy” Button</strong><span data-i18n="s8.p4.d">Copies your Recovery Key to the clipboard. Back it up in a password manager (iCloud Passwords, 1Password, or Bitwarden).</span></div>
                 </li>
               </ol>
             </div>
           </article>
         </div>
 
-        <p id="guide-empty" class="empty-search">По вашему запросу в гиде по кнопкам ничего не найдено — проверьте раздел «Решение проблем» ниже.</p>
+        <p id="guide-empty" class="empty-search" data-i18n="guide.empty">Nothing matched in the button guide — check the Troubleshooting section below.</p>
       </div>
     </section>
 
@@ -419,145 +423,145 @@
     <section id="troubleshooting" class="section">
       <div class="container">
         <div class="section-head">
-          <span class="eyebrow">Решение проблем и FAQ</span>
-          <h2>Ответы на любую ситуацию</h2>
-          <p>Собрали все частые вопросы и пошаговые решения для каждого сообщения или ошибки.</p>
+          <span class="eyebrow" data-i18n="faq.eyebrow">Troubleshooting &amp; FAQ</span>
+          <h2 data-i18n="faq.title">Answers for Every Situation</h2>
+          <p data-i18n="faq.sub">Step-by-step solutions for every common warning, edge case, or macOS prompt.</p>
         </div>
 
-        <div class="accordion" id="troubleshooting-accordion" aria-label="Частые проблемы и решения">
+        <div class="accordion" id="troubleshooting-accordion" aria-label="Common issues and solutions" data-i18n-aria="faq.aria">
           <div class="accordion-toolbar">
-            <button type="button" id="toggle-all-faq" class="btn btn-secondary btn-sm" aria-expanded="false">Раскрыть все</button>
+            <button type="button" id="toggle-all-faq" class="btn btn-secondary btn-sm" aria-expanded="false">Expand all</button>
           </div>
 
           <details open>
-            <summary>Диск Folded Cloud не отображается в боковой панели Finder</summary>
-            <div class="faq-body">
-              <p>macOS по умолчанию требует один раз вручную разрешить расширение Apple File Provider:</p>
+            <summary data-i18n="faq.1.q">Folded Cloud drive does not appear in the Finder sidebar</summary>
+            <div class="faq-body" data-i18n-html="faq.1.a">
+              <p>macOS requires you to enable the Apple File Provider extension once:</p>
               <ol>
-                <li>Откройте <strong>Системные настройки → Основные → Объекты входа и расширения</strong>.</li>
-                <li>Нажмите на раздел <strong>File Providers</strong> (в самом низу списка) и включите тумблер напротив <strong>Folded Cloud</strong>.</li>
-                <li>Если диск всё ещё не появился (например, после обновления macOS), откройте <strong>Настройки Folded Cloud → Основные → Переподключить</strong>.</li>
+                <li>Open <strong>System Settings → General → Login Items &amp; Extensions</strong>.</li>
+                <li>Click <strong>File Providers</strong> (at the bottom) and turn on <strong>Folded Cloud</strong>.</li>
+                <li>If the drive still doesn’t show up (for example, after a macOS update), open <strong>Folded Cloud Settings → General → Reconnect</strong>.</li>
               </ol>
             </div>
           </details>
 
           <details>
-            <summary>В Finder написано «Синхронизацию этих файлов можно выполнять, только если запущен Folded Cloud»</summary>
-            <div class="faq-body">
-              <p>Это штатное поведение нативного Apple File Provider (точно так же работает Google Диск). Когда приложение закрыто, синхронизация приостанавливается, чтобы Finder не крутил бесконечную загрузку, а уже скачанные на Mac файлы остаются доступными.</p>
-              <p>Просто запустите <strong>Folded Cloud</strong> — баннер мгновенно исчезнет. Чтобы диск был готов всегда, включите тумблер <strong>«Запускать при входе в macOS»</strong> в <em>Настройки → Основные</em>.</p>
+            <summary data-i18n="faq.2.q">Finder says “Syncing these files requires Folded Cloud to be running”</summary>
+            <div class="faq-body" data-i18n-html="faq.2.a">
+              <p>This is standard native Apple File Provider behavior (just like Google Drive). When Folded Cloud is closed, sync pauses cleanly so Finder never spins forever, while already downloaded files remain accessible.</p>
+              <p>Launch <strong>Folded Cloud</strong> and the banner disappears immediately. To keep the drive always ready, enable <strong>“Launch at macOS Login”</strong> under <em>Settings → General</em>.</p>
             </div>
           </details>
 
           <details>
-            <summary>macOS не даёт открыть скачанное приложение (предупреждение Gatekeeper / «Неизвестный разработчик»)</summary>
-            <div class="faq-body">
-              <p>Для прямых сборок без платной нотаризации Apple Developer ID macOS при первом запуске может показать предупреждение:</p>
+            <summary data-i18n="faq.3.q">macOS blocks opening the downloaded app (Gatekeeper / “Unidentified Developer”)</summary>
+            <div class="faq-body" data-i18n-html="faq.3.a">
+              <p>For direct open-source builds without paid Apple Developer ID notarization, macOS may show a first-launch warning:</p>
               <ol>
-                <li>Перетащите <strong>Folded Cloud.app</strong> из DMG в папку <strong>Программы (/Applications)</strong>.</li>
-                <li>Откройте <strong>Системные настройки → Конфиденциальность и безопасность</strong>, пролистайте вниз и нажмите <strong>«Всё равно открыть»</strong>.</li>
-                <li>Альтернативно в Терминале выполните: <code>xattr -dr com.apple.quarantine "/Applications/Folded Cloud.app"</code>.</li>
+                <li>Drag <strong>Folded Cloud.app</strong> from the DMG into <strong>/Applications</strong>.</li>
+                <li>Open <strong>System Settings → Privacy &amp; Security</strong>, scroll down, and click <strong>“Open Anyway”</strong>.</li>
+                <li>Alternatively, run in Terminal: <code>xattr -dr com.apple.quarantine "/Applications/Folded Cloud.app"</code>.</li>
               </ol>
             </div>
           </details>
 
           <details>
-            <summary>В списке «Существующий закрытый канал» не отображается мой канал</summary>
-            <div class="faq-body">
-              <p>Из соображений безопасности Folded Cloud допускает подключение <strong>только</strong> каналов, где одновременно выполнены 5 условий:</p>
+            <summary data-i18n="faq.4.q">My channel does not appear in “Existing Private Channel”</summary>
+            <div class="faq-body" data-i18n-html="faq.4.a">
+              <p>For your privacy, Folded Cloud allows connecting <strong>only</strong> channels that satisfy all 5 conditions at once:</p>
               <ul>
-                <li>это именно канал (не обычная группа и не супергруппа);</li>
-                <li>вы являетесь его <strong>создателем</strong> (Creator);</li>
-                <li>у канала <strong>нет публичного @username</strong> (строго приватный);</li>
-                <li>к каналу не привязана группа обсуждений;</li>
-                <li>в канале ровно <strong>1 участник</strong> (вы — без других подписчиков и ботов).</li>
+                <li>it is a broadcast channel (not a group or supergroup);</li>
+                <li>you are the <strong>Creator</strong>;</li>
+                <li>it has <strong>no public @username</strong> (strictly private);</li>
+                <li>no discussion group is linked;</li>
+                <li>it has exactly <strong>1 member</strong> (only you — no other subscribers or bots).</li>
               </ul>
-              <p>Удалите лишних подписчиков/ботов и уберите публичную ссылку в Telegram, затем нажмите кнопку обновления списка <code>↻</code> в Folded Cloud.</p>
+              <p>Remove any extra members/bots and remove the public username in Telegram, then click refresh <code>↻</code> in Folded Cloud.</p>
             </div>
           </details>
 
           <details>
-            <summary>Ошибка «Достигнут лимит Telegram на количество каналов и супергрупп»</summary>
-            <div class="faq-body">
-              <p>Telegram ограничивает число каналов и супергрупп на одном аккаунте (500 для стандартного аккаунта и 1000 для Telegram Premium).</p>
-              <p><strong>Решение:</strong> покиньте или удалите один ненужный канал/группу в Telegram и снова нажмите <strong>«Продолжить»</strong> в Folded Cloud — либо выберите хранение в <strong>«Избранном (Saved Messages)»</strong>, которое не требует создания канала.</p>
+            <summary data-i18n="faq.5.q">Error “Telegram channel and supergroup limit reached”</summary>
+            <div class="faq-body" data-i18n-html="faq.5.a">
+              <p>Telegram limits the total number of channels and supergroups per account (500 for standard accounts, 1,000 for Telegram Premium).</p>
+              <p><strong>Fix:</strong> leave or delete one unused channel/group in Telegram and click <strong>“Continue”</strong> again — or choose <strong>“Saved Messages”</strong>, which requires no new channel.</p>
             </div>
           </details>
 
           <details>
-            <summary>Красный баннер «Угроза утечки данных» (в канале появились посторонние или публичная ссылка)</summary>
-            <div class="faq-body">
-              <p>Folded Cloud в реальном времени следит за составом и приватностью канала хранилища. Если кто-то перешёл по старой ссылке-приглашению или каналу назначили <code>@username</code>, сразу появится красный баннер в Настройках и красная точка в строке меню.</p>
-              <p><strong>Что делать:</strong> откройте канал в Telegram → удалите посторонних участников, сбросьте все ссылки-приглашения и сделайте канал снова частным, затем нажмите <strong>«Проверить»</strong> в баннере. При включённом E2EE ваши зашифрованные файлы прочитать без Recovery Key невозможно.</p>
+            <summary data-i18n="faq.6.q">Red “Data Leak Risk” banner (extra members or public link detected)</summary>
+            <div class="faq-body" data-i18n-html="faq.6.a">
+              <p>Folded Cloud monitors your storage channel’s privacy in real time. If someone joins via an old invite link or a public <code>@username</code> is added, a red banner appears immediately in Settings and the menu bar dot turns red.</p>
+              <p><strong>Fix:</strong> open the channel in Telegram → remove extra members, revoke invite links, make the channel private again, then click <strong>“Verify”</strong> in the banner. With E2EE enabled, encrypted files remain unreadable without your Recovery Key.</p>
             </div>
           </details>
 
           <details>
-            <summary>Красный баннер «Канал хранилища удалён или недоступен»</summary>
-            <div class="faq-body">
-              <p>Возникает, если вы удалили канал хранилища в Telegram или вышли из него. Синхронизация автоматически останавливается.</p>
-              <p>Нажмите <strong>«Выйти…»</strong> прямо в баннере (или в карточке профиля), войдите повторно и выберите новый приватный канал или «Избранное».</p>
+            <summary data-i18n="faq.7.q">Red “Storage channel deleted or inaccessible” banner</summary>
+            <div class="faq-body" data-i18n-html="faq.7.a">
+              <p>Appears if you deleted or left the storage channel in Telegram. Sync stops automatically.</p>
+              <p>Click <strong>“Sign Out…”</strong> in the banner (or profile card), sign back in, and pick a new private channel or Saved Messages.</p>
             </div>
           </details>
 
           <details>
-            <summary>После сканирования QR-кода приложение 2–5 секунд «думает»</summary>
-            <div class="faq-body">
-              <p>После подтверждения входа на телефоне TDLib получает профиль аккаунта и подгружает список ваших закрытых каналов с серверов Telegram — это занимает 2–5 секунд. В этот момент на экране отображается статус «Вход подтверждён — загрузка профиля…». Просто подождите несколько секунд.</p>
+            <summary data-i18n="faq.8.q">After scanning the QR code, the app pauses for 2–5 seconds</summary>
+            <div class="faq-body" data-i18n-html="faq.8.a">
+              <p>After you confirm on your phone, TDLib fetches your Telegram profile and private channel list — this normally takes 2–5 seconds while displaying “Sign-in confirmed — loading profile…”. Just wait a moment.</p>
             </div>
           </details>
 
           <details>
-            <summary>Я удалил папку зеркала в Корзину Finder — потеряются ли файлы на Mac?</summary>
-            <div class="faq-body">
-              <p><strong>Нет.</strong> Локальные файлы на MacBook остаются полностью нетронутыми. Folded Cloud сразу ставит это зеркало на паузу со статусом <strong>«Папка в корзине»</strong>, чтобы новые правки не загружались в корзину.</p>
-              <p>Откройте <strong>Настройки → Зеркала</strong> и нажмите <strong>«Восстановить»</strong>, чтобы вернуть папку из корзины и возобновить синхронизацию, либо <strong>«Убрать»</strong>, чтобы отключить правило. После очистки Корзины Finder правило удаляется автоматически.</p>
+            <summary data-i18n="faq.9.q">I moved a mirror folder to Finder Trash — will my Mac files be deleted?</summary>
+            <div class="faq-body" data-i18n-html="faq.9.a">
+              <p><strong>No.</strong> Your local Mac files remain completely untouched. Folded Cloud immediately pauses that mirror with a <strong>“Folder in Trash”</strong> status so edits aren’t uploaded into Trash.</p>
+              <p>Open <strong>Settings → Mirrors</strong> and click <strong>“Restore”</strong> to bring the folder back and resume sync, or <strong>“Remove”</strong> to unlink the rule. Emptying Finder Trash automatically removes the rule.</p>
             </div>
           </details>
 
           <details>
-            <summary>Появились файлы с пометкой «(конфликт …)» при работе с двух Mac</summary>
-            <div class="faq-body">
-              <p>Это защита от потери данных: один и тот же файл был изменён на двух Mac одновременно (например, пока один из компьютеров был офлайн). Folded Cloud сохраняет версию из облака под основным именем, а локальные правки кладёт рядом с пометкой <code>(конфликт …)</code> и тоже загружает в облако — ни один байт не теряется.</p>
+            <summary data-i18n="faq.10.q">Files with “(conflict …)” appeared when working across two Macs</summary>
+            <div class="faq-body" data-i18n-html="faq.10.a">
+              <p>This is lossless conflict protection: the same file was modified on two Macs concurrently (for example while one Mac was offline). Folded Cloud keeps the cloud version under the original name and saves your local edits alongside it as <code>(conflict …)</code> — zero bytes are ever lost.</p>
             </div>
           </details>
 
           <details>
-            <summary>Ошибка при добавлении зеркала («Системная папка / CloudStorage / пересечение»)</summary>
-            <div class="faq-body">
-              <p>В целях безопасности Folded Cloud запрещает зеркалировать корень диска <code>/</code>, системные папки (<code>/System</code>, <code>/Library</code>, домашнюю папку <code>~</code> целиком), каталог <code>~/Library/CloudStorage</code> (чтобы не возник бесконечный цикл синхронизации самого себя), символические ссылки и папки, пересекающиеся с уже существующим зеркалом.</p>
-              <p>Выберите конкретную рабочую папку — например, <code>~/Documents/Проекты</code> или <code>~/Desktop/Работа</code>.</p>
+            <summary data-i18n="faq.11.q">Error adding a mirror (“System folder / CloudStorage / overlap”)</summary>
+            <div class="faq-body" data-i18n-html="faq.11.a">
+              <p>For safety, Folded Cloud blocks mirroring the disk root <code>/</code>, system directories (<code>/System</code>, <code>/Library</code>, entire home folder <code>~</code>), <code>~/Library/CloudStorage</code> (to prevent infinite self-sync loops), symlinks, and folders overlapping an existing mirror.</p>
+              <p>Pick a specific project folder such as <code>~/Documents/Projects</code> or <code>~/Desktop/Work</code>.</p>
             </div>
           </details>
 
           <details>
-            <summary>Не открываются зашифрованные файлы на втором MacBook</summary>
-            <div class="faq-body">
-              <p>При сквозном шифровании AES-256-GCM мастер-ключ никогда не отправляется в Telegram, поэтому второй MacBook не знает его автоматически.</p>
+            <summary data-i18n="faq.12.q">Encrypted files won’t open on my second Mac</summary>
+            <div class="faq-body" data-i18n-html="faq.12.a">
+              <p>With AES-256-GCM end-to-end encryption, your master key is never uploaded to Telegram, so a second Mac doesn’t know it automatically.</p>
               <ol>
-                <li>На первом Mac откройте <strong>Настройки → Шифрование → Показать (Touch ID) → Копировать</strong>.</li>
-                <li>На втором Mac откройте <strong>Настройки → Шифрование → Импорт…</strong> и вставьте ключ восстановления.</li>
+                <li>On your first Mac, open <strong>Settings → Encryption → Reveal (Touch ID) → Copy</strong>.</li>
+                <li>On your second Mac, open <strong>Settings → Encryption → Import…</strong> and paste the Recovery Key.</li>
               </ol>
             </div>
           </details>
 
           <details>
-            <summary>Как перенести файлы из старой версии Folded (v1)?</summary>
-            <div class="faq-body">
-              <p>Миграция происходит полностью автоматически. Войдите в тот же аккаунт Telegram и выберите то же хранилище («Избранное» или ваш старый закрытый канал) — Folded Cloud сам найдёт манифест v1 (<code>#folded_manifest</code> / <code>manifest.json</code>), перенесёт структуру папок и ссылки на все файлы без повторной загрузки и без удаления старого манифеста.</p>
+            <summary data-i18n="faq.13.q">How do I migrate files from Folded v1?</summary>
+            <div class="faq-body" data-i18n-html="faq.13.a">
+              <p>Migration is completely automatic. Sign into the same Telegram account and pick the same storage hub (Saved Messages or your legacy private channel) — Folded Cloud automatically detects the v1 manifest (<code>#folded_manifest</code> / <code>manifest.json</code>) and imports your folder tree and files without re-uploading or deleting the old manifest.</p>
             </div>
           </details>
 
           <details>
-            <summary>Автообновление пишет, что нет прав на папку или приложение запущено из Xcode</summary>
-            <div class="faq-body">
-              <p>Для автоматической замены <code>Folded Cloud.app</code> приложение должно находиться в доступной для записи папке <strong>/Applications (Программы)</strong>, а не внутри смонтированного образа <code>/Volumes/Folded Cloud…</code> и не в <code>DerivedData</code> Xcode.</p>
-              <p>Переместите <strong>Folded Cloud.app</strong> в <strong>Программы</strong>, запустите его оттуда — после этого обновления в один клик и автообновление будут работать полностью автоматически.</p>
+            <summary data-i18n="faq.14.q">Auto-update reports missing folder permissions or running from Xcode</summary>
+            <div class="faq-body" data-i18n-html="faq.14.a">
+              <p>To replace <code>Folded Cloud.app</code> in place, the app must live in a writable <strong>/Applications</strong> directory rather than inside a mounted <code>/Volumes/Folded Cloud…</code> DMG or Xcode’s <code>DerivedData</code>.</p>
+              <p>Move <strong>Folded Cloud.app</strong> into <strong>Applications</strong> and launch it from there — one-click updates and automatic updates will then work seamlessly.</p>
             </div>
           </details>
         </div>
 
-        <p id="faq-empty" class="empty-search">В разделе решения проблем ничего не найдено. <a href="https://github.com/IvanWithSuccess/folded-app/issues/new/choose" target="_blank" rel="noopener">Задать вопрос на GitHub →</a></p>
+        <p id="faq-empty" class="empty-search" data-i18n-html="faq.empty">Nothing matched in Troubleshooting. <a href="https://github.com/IvanWithSuccess/folded-app/issues/new/choose" target="_blank" rel="noopener">Ask on GitHub →</a></p>
       </div>
     </section>
   </main>
@@ -565,9 +569,9 @@
   <!-- Native <dialog> Screenshot Lightbox -->
   <dialog id="screenshot-lightbox" class="lightbox" closedby="any" aria-labelledby="lightbox-title">
     <div class="lightbox-head">
-      <h1 id="lightbox-title">Скриншот</h1>
+      <h1 id="lightbox-title" data-i18n="lightbox.title">Screenshot</h1>
       <form method="dialog">
-        <button type="submit" class="btn btn-secondary btn-sm" autofocus>Закрыть</button>
+        <button type="submit" class="btn btn-secondary btn-sm" autofocus data-i18n="lightbox.close">Close</button>
       </form>
     </div>
     <img id="lightbox-img" src="" alt="" />
@@ -575,17 +579,17 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div>© 2026 Folded Cloud · Лицензия PolyForm Shield 1.0.0</div>
+      <div data-i18n="footer.copy">© 2026 Folded Cloud · PolyForm Shield 1.0.0 License</div>
       <div class="footer-links">
         <a href="https://github.com/IvanWithSuccess/folded-app" target="_blank" rel="noopener">GitHub</a>
-        <a href="https://github.com/IvanWithSuccess/folded-app/releases" target="_blank" rel="noopener">Релизы</a>
+        <a href="https://github.com/IvanWithSuccess/folded-app/releases" target="_blank" rel="noopener" data-i18n="footer.releases">Releases</a>
         <a href="https://github.com/IvanWithSuccess/folded-app/blob/swift-macos/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a>
-        <a href="https://github.com/IvanWithSuccess/folded-app/issues/new/choose" target="_blank" rel="noopener">Сообщить об ошибке</a>
+        <a href="https://github.com/IvanWithSuccess/folded-app/issues/new/choose" target="_blank" rel="noopener" data-i18n="footer.report">Report an Issue</a>
       </div>
     </div>
   </footer>
 
+  <script src="i18n.js" defer></script>
   <script src="app.js" defer></script>
 </body>
 </html>
-

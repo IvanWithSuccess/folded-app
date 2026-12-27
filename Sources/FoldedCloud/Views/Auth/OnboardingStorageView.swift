@@ -1,3 +1,4 @@
+import FoldedCore
 import SwiftUI
 
 /// Clean, unobtrusive 3-step Apple Setup Assistant on first launch:
@@ -15,17 +16,25 @@ struct OnboardingStorageView: View {
 
         var title: String {
             switch self {
-            case .storage: return "Настройка хранилища"
-            case .finder: return "Подключение диска в Finder"
-            case .guide: return "Всё готово к работе"
+            case .storage: return L10n.tr("onboarding.step.storage")
+            case .finder: return L10n.tr("onboarding.step.finder")
+            case .guide: return L10n.tr("onboarding.step.guide")
             }
         }
     }
 
     enum HubChoice: String, CaseIterable {
-        case createChannel = "Новый приватный канал (рекомендуемо)"
-        case savedMessages = "Избранное (Saved Messages)"
-        case existingChannel = "Существующий канал"
+        case createChannel
+        case savedMessages
+        case existingChannel
+
+        var title: String {
+            switch self {
+            case .createChannel: return L10n.tr("onboarding.hub.createChannel")
+            case .savedMessages: return L10n.tr("onboarding.hub.savedMessages")
+            case .existingChannel: return L10n.tr("onboarding.hub.existingChannel")
+            }
+        }
     }
 
     @State private var step: Step = .storage
@@ -67,9 +76,9 @@ struct OnboardingStorageView: View {
 
                 if step == .storage, let profile = model.userProfile {
                     HStack(spacing: 6) {
-                        Text("Аккаунт: \(profile.displayName)")
+                        Text(L10n.tr("onboarding.accountLabel", profile.displayName))
                         if profile.isPremium {
-                            Text("Premium · 3.9 ГБ")
+                            Text(L10n.tr("onboarding.premiumBadge"))
                                 .font(.caption.weight(.medium))
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 1.5)
@@ -130,21 +139,21 @@ struct OnboardingStorageView: View {
 
     private var storageStepContent: some View {
         Form {
-            Section("Точка хранения в Telegram") {
-                Picker("Где хранить файлы", selection: $hubChoice) {
+            Section(L10n.tr("onboarding.section.hub")) {
+                Picker(L10n.tr("onboarding.whereToStore"), selection: $hubChoice) {
                     ForEach(HubChoice.allCases, id: \.self) { choice in
-                        Text(choice.rawValue).tag(choice)
+                        Text(choice.title).tag(choice)
                     }
                 }
                 .pickerStyle(.radioGroup)
 
                 if hubChoice == .createChannel {
-                    TextField("Название канала", text: $newChannelTitle)
-                    Text("Создаётся закрытый приватный канал без публичной ссылки и без других участников — доступ будет только у вас.")
+                    TextField(L10n.tr("onboarding.channelNameField"), text: $newChannelTitle)
+                    Text(L10n.tr("onboarding.newChannelHint"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if let existing = duplicateChannelTitleMatch {
-                        Label("У вас уже есть закрытый канал «\(existing.title)». Его можно подключить в пункте «Существующий канал», либо создать отдельный новый.", systemImage: "info.circle")
+                        Label(L10n.tr("onboarding.duplicateChannelHint", existing.title), systemImage: "info.circle")
                             .font(.caption)
                             .foregroundStyle(.orange)
                     }
@@ -152,17 +161,17 @@ struct OnboardingStorageView: View {
                     HStack {
                         if model.isLoadingChannels {
                             ProgressView().controlSize(.small)
-                            Text("Поиск ваших закрытых каналов…")
+                            Text(L10n.tr("onboarding.searchingChannels"))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Spacer()
                         } else if model.availableChannels.isEmpty {
-                            Text("Подходящих закрытых каналов (где вы создатель и единственный участник) не найдено.")
+                            Text(L10n.tr("onboarding.noEligibleChannels"))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Spacer()
                         } else {
-                            Picker("Канал", selection: $selectedChannelID) {
+                            Picker(L10n.tr("onboarding.channelPicker"), selection: $selectedChannelID) {
                                 ForEach(model.availableChannels) { ch in
                                     Text(ch.title).tag(Optional(ch.id))
                                 }
@@ -180,24 +189,24 @@ struct OnboardingStorageView: View {
                             Image(systemName: "arrow.clockwise")
                         }
                         .buttonStyle(.bordered)
-                        .help("Обновить список закрытых каналов")
+                        .help(L10n.tr("onboarding.refreshChannelsHelp"))
                         .disabled(model.isLoadingChannels)
                     }
-                    Text("Для безопасности доступны только ваши приватные каналы без публичной ссылки и без посторонних подписчиков (1 участник). Все файлы и манифест в канале подгрузятся автоматически.")
+                    Text(L10n.tr("onboarding.existingChannelHint"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
 
-            Section("Шифрование (E2EE)") {
-                Toggle("Включить сквозное шифрование AES-256-GCM", isOn: $enableE2EE)
+            Section(L10n.tr("onboarding.section.e2ee")) {
+                Toggle(L10n.tr("onboarding.toggleE2EE"), isOn: $enableE2EE)
                 if enableE2EE {
-                    Text("Файлы шифруются на MacBook до отправки в Telegram и автоматически расшифровываются при открытии в Finder.")
+                    Text(L10n.tr("onboarding.e2eeHint"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Toggle("Задать собственный мастер-пароль (иначе ключ в Keychain)", isOn: $useCustomPassphrase)
+                    Toggle(L10n.tr("onboarding.togglePassphrase"), isOn: $useCustomPassphrase)
                     if useCustomPassphrase {
-                        SecureField("Мастер-пароль (мин. 8 символов)", text: $passphrase)
+                        SecureField(L10n.tr("onboarding.passphrasePlaceholder"), text: $passphrase)
                     }
                 }
             }
@@ -235,9 +244,9 @@ struct OnboardingStorageView: View {
 
             if model.fileProviderStatus == .enabled {
                 VStack(spacing: 6) {
-                    Text("Диск Folded Cloud подключён в Finder")
+                    Text(L10n.tr("onboarding.finderConnectedTitle"))
                         .font(.system(size: 16, weight: .semibold))
-                    Text("Он уже появился в боковой панели Finder в разделе «Места», рядом с iCloud Drive.")
+                    Text(L10n.tr("onboarding.finderConnectedSubtitle"))
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -245,25 +254,25 @@ struct OnboardingStorageView: View {
                 }
             } else {
                 VStack(spacing: 10) {
-                    Text("Включите расширение в Системных настройках")
+                    Text(L10n.tr("onboarding.finderEnableTitle"))
                         .font(.system(size: 15.5, weight: .semibold))
 
                     VStack(alignment: .leading, spacing: 6) {
-                        guideBullet("1", "Нажмите кнопку ниже — откроются Системные настройки macOS.")
-                        guideBullet("2", "Откройте раздел File Providers (или «Расширения»).")
-                        guideBullet("3", "Включите переключатель рядом с Folded Cloud.")
+                        guideBullet("1", L10n.tr("onboarding.finderStep1"))
+                        guideBullet("2", L10n.tr("onboarding.finderStep2"))
+                        guideBullet("3", L10n.tr("onboarding.finderStep3"))
                     }
                     .padding(14)
                     .frame(maxWidth: 430, alignment: .leading)
                     .background(cardBackground)
 
                     HStack(spacing: 10) {
-                        Button("Открыть Системные настройки") {
+                        Button(L10n.tr("onboarding.openSystemSettings")) {
                             Task { await model.openFileProviderSettings() }
                         }
                         .buttonStyle(.borderedProminent)
 
-                        Button("Проверить") {
+                        Button(L10n.tr("common.check")) {
                             Task { await model.refreshFileProviderStatus() }
                         }
                         .buttonStyle(.bordered)
@@ -290,22 +299,22 @@ struct OnboardingStorageView: View {
                 featureRow(
                     icon: "folder.fill",
                     color: .blue,
-                    title: "Работайте с файлами прямо в Finder",
-                    subtitle: "Перетаскивайте файлы, создавайте папки и просматривайте фото по пробелу. Файлы загружаются с Telegram по требованию."
+                    title: L10n.tr("onboarding.guide1.title"),
+                    subtitle: L10n.tr("onboarding.guide1.sub")
                 )
                 Divider().padding(.leading, 44)
                 featureRow(
                     icon: "menubar.rectangle",
                     color: .indigo,
-                    title: "Тихая работа в строке меню",
-                    subtitle: "Закройте это окно — Folded Cloud останется в верхней строке меню, без иконки в Dock. Там видны активные передачи и настройки."
+                    title: L10n.tr("onboarding.guide2.title"),
+                    subtitle: L10n.tr("onboarding.guide2.sub")
                 )
                 Divider().padding(.leading, 44)
                 featureRow(
                     icon: "folder.badge.gearshape",
                     color: .teal,
-                    title: "Авто-зеркала папок (по желанию)",
-                    subtitle: "В Настройках → Зеркала можно выбрать любую папку на Mac для автоматического резервного копирования."
+                    title: L10n.tr("onboarding.guide3.title"),
+                    subtitle: L10n.tr("onboarding.guide3.sub")
                 )
             }
             .padding(16)
@@ -344,7 +353,7 @@ struct OnboardingStorageView: View {
                     if isWorking {
                         ProgressView().controlSize(.small)
                     } else {
-                        Text("Продолжить")
+                        Text(L10n.tr("common.continue"))
                     }
                 }
                 .buttonStyle(.borderedProminent)
@@ -356,19 +365,19 @@ struct OnboardingStorageView: View {
 
             case .finder:
                 if model.fileProviderStatus != .enabled {
-                    Button("Настроить позже") {
+                    Button(L10n.tr("onboarding.setupLater")) {
                         step = .guide
                     }
                     .buttonStyle(.bordered)
                 }
                 Spacer()
-                Button("Далее") {
+                Button(L10n.tr("common.next")) {
                     step = .guide
                 }
                 .buttonStyle(.borderedProminent)
 
             case .guide:
-                Button("Готово") {
+                Button(L10n.tr("common.done")) {
                     Task { await model.finishOnboarding(openFinder: false) }
                 }
                 .buttonStyle(.bordered)
@@ -378,7 +387,7 @@ struct OnboardingStorageView: View {
                 Button {
                     Task { await model.finishOnboarding(openFinder: true) }
                 } label: {
-                    Label("Открыть диск в Finder", systemImage: "folder")
+                    Label(L10n.tr("menu.openDrive"), systemImage: "folder")
                 }
                 .buttonStyle(.borderedProminent)
             }

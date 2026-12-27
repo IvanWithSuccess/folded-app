@@ -374,7 +374,7 @@ public actor TransferEngine {
         onProgress: (@Sendable (Int64, Int64) -> Void)? = nil
     ) async throws -> URL {
         guard let file = try database.fetchFile(id: fileID) else {
-            throw TDLibServiceError.downloadFailed("Файл не найден в локальной базе.")
+            throw TDLibServiceError.downloadFailed(L10n.tr("transfer.err.fileNotFound"))
         }
 
         // Cache hit fast path
@@ -390,7 +390,7 @@ public actor TransferEngine {
 
         let chunks = try database.fetchChunks(fileID: file.id)
         guard !chunks.isEmpty else {
-            throw TDLibServiceError.downloadFailed("У файла отсутствуют ссылки на чанки.")
+            throw TDLibServiceError.downloadFailed(L10n.tr("transfer.err.noChunks"))
         }
 
         let taskID = UUID().uuidString

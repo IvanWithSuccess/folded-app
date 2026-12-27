@@ -462,10 +462,10 @@ public enum ManifestCodecError: Error, LocalizedError, Sendable, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .unsupportedVersion(let v): return "Неподдерживаемая версия манифеста: v\(v)"
-        case .compressionFailed: return "Ошибка сжатия манифеста."
-        case .decompressionFailed: return "Ошибка распаковки манифеста."
-        case .manifestTooLarge(let limit): return "Манифест превышает максимально допустимый размер (\(limit / (1024 * 1024)) МБ)."
+        case .unsupportedVersion(let v): return L10n.tr("error.manifest.unsupportedVersion", Int64(v))
+        case .compressionFailed: return L10n.tr("error.manifest.compressionFailed")
+        case .decompressionFailed: return L10n.tr("error.manifest.decompressionFailed")
+        case .manifestTooLarge(let limit): return L10n.tr("error.manifest.tooLarge", Int64(limit / (1024 * 1024)))
         }
     }
 }

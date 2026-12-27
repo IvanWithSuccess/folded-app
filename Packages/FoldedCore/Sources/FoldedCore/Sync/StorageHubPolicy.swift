@@ -56,11 +56,11 @@ public enum StorageHubHealth: Equatable, Sendable {
 
     public var displayTitle: String {
         switch self {
-        case .unknown: return "Проверка хранилища…"
-        case .healthy(let title, let isSaved): return isSaved ? "Избранное (Saved Messages)" : title
+        case .unknown: return L10n.tr("hub.checking")
+        case .healthy(let title, let isSaved): return isSaved ? L10n.tr("hub.savedMessages") : title
         case .outsidersDetected(let title, _): return title
         case .channelBecamePublic(let title, _): return title
-        case .channelDeletedOrInaccessible(let title): return title ?? "Канал недоступен"
+        case .channelDeletedOrInaccessible(let title): return title ?? L10n.tr("hub.channelUnavailable")
         }
     }
 }

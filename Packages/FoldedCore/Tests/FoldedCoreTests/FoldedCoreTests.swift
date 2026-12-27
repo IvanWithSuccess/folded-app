@@ -362,9 +362,10 @@ struct FoldedCoreTests {
         let chunk = ChunkRecord(fileID: original.id, chatID: 777, messageID: 9001, partIndex: 0, plainSize: 4096, storedSize: 4096)
         try db.saveFile(original, chunks: [chunk])
 
-        // Duplicate file in same folder -> unique "(копия)" name, shares Telegram message 9001
+        // Duplicate file in same folder -> unique localized copy name, shares Telegram message 9001
+        let copyWord = L10n.tr("filename.copyWord")
         let dupFile = try #require(try db.duplicateFile(id: original.id, intoFolderID: folder.id))
-        #expect(dupFile.name == "vacation (копия).jpg")
+        #expect(dupFile.name == "vacation (\(copyWord)).jpg")
         let stats = try db.fetchFolderStats(folderID: folder.id)
         #expect(stats.fileCount == 2)
         #expect(stats.totalBytes == 8192)

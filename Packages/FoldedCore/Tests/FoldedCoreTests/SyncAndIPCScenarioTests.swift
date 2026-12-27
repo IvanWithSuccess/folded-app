@@ -465,11 +465,12 @@ struct SyncAndIPCScenarioTests {
         #expect(MirrorReconciler.decide(syncMode: .twoWay, localSHA: "mac1", cloudExists: true, cloudSHA: "mac2", lastSyncedSHA: nil) == .conflictKeepBothDownloadCloud)
 
         // Conflict filename preserves extension cleanly
+        let conflictWord = L10n.tr("filename.conflictWord")
         let c1 = MirrorReconciler.makeConflictFileName(originalName: "budget.xlsx")
-        #expect(c1.hasPrefix("budget (конфликт "))
+        #expect(c1.hasPrefix("budget (\(conflictWord) "))
         #expect(c1.hasSuffix(").xlsx"))
         let c2 = MirrorReconciler.makeConflictFileName(originalName: "README")
-        #expect(c2.hasPrefix("README (конфликт "))
+        #expect(c2.hasPrefix("README (\(conflictWord) "))
 
         // Subtree file & version count queries
         let dir = try makeTempDir()

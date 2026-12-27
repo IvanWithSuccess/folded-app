@@ -46,23 +46,23 @@ public enum AppUpdaterError: Error, LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .missingAutoInstallAssets:
-            return "В этом релизе нет архива для автообновления (.zip + SHA256SUMS.txt). Откройте страницу релиза на GitHub."
+            return L10n.tr("updater.err.missingAsset")
         case .untrustedDownloadURL:
-            return "Отклонена загрузка обновления с недоверенного адреса."
+            return L10n.tr("updater.err.untrustedURL")
         case .checksumMissingForAsset(let name):
-            return "В SHA256SUMS.txt не найдена контрольная сумма для «\(name)»."
+            return L10n.tr("updater.err.missingChecksum", name)
         case .checksumMismatch:
-            return "Контрольная сумма SHA-256 обновления не совпала. Установка прервана в целях безопасности."
+            return L10n.tr("updater.err.checksumMismatch")
         case .extractionFailed:
-            return "Не удалось распаковать архив обновления."
+            return L10n.tr("updater.err.extractFailed")
         case .invalidAppBundle:
-            return "Распакованное обновление не содержит корректного приложения Folded Cloud."
+            return L10n.tr("updater.err.invalidBundle")
         case .runningFromDevBuild:
-            return "Приложение запущено из Xcode (DerivedData). Для проверки релиза откройте страницу на GitHub или установите релизную сборку в /Applications."
+            return L10n.tr("updater.err.runningFromXcode")
         case .nonWritableInstallLocation(let path):
-            return "Нет прав на перезапись «\(path)». Переместите Folded Cloud в папку «Программы» (/Applications) и повторите."
+            return L10n.tr("updater.err.notWritable", path)
         case .httpStatus(let code):
-            return "GitHub API вернул статус HTTP \(code)."
+            return L10n.tr("updater.err.httpStatus", Int64(code))
         }
     }
 }
@@ -199,8 +199,8 @@ public actor AppUpdaterService {
         guard granted else { return }
 
         let content = UNMutableNotificationContent()
-        content.title = "Доступно обновление Folded Cloud \(update.version.description)"
-        content.body = "Нажмите, чтобы посмотреть изменения и обновить приложение."
+        content.title = L10n.tr("updater.notif.title", update.version.description)
+        content.body = L10n.tr("updater.notif.body")
         content.sound = .default
         content.userInfo = ["action": "show_update", "tag": update.tagName]
 

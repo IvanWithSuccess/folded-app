@@ -15,9 +15,9 @@ public struct MirrorRuntimeStatus: Sendable, Equatable {
     public let detail: String
     public let pendingCount: Int
 
-    public static let paused = MirrorRuntimeStatus(state: .paused, detail: "На паузе", pendingCount: 0)
-    public static let missing = MirrorRuntimeStatus(state: .missing, detail: "Папка недоступна", pendingCount: 0)
-    public static let cloudTrashed = MirrorRuntimeStatus(state: .cloudTrashed, detail: "Папка в корзине", pendingCount: 0)
+    public static var paused: MirrorRuntimeStatus { MirrorRuntimeStatus(state: .paused, detail: L10n.tr("mirror.status.paused"), pendingCount: 0) }
+    public static var missing: MirrorRuntimeStatus { MirrorRuntimeStatus(state: .missing, detail: L10n.tr("mirror.status.missing"), pendingCount: 0) }
+    public static var cloudTrashed: MirrorRuntimeStatus { MirrorRuntimeStatus(state: .cloudTrashed, detail: L10n.tr("mirror.status.cloudTrashed"), pendingCount: 0) }
 }
 
 public actor MirrorEngine {
@@ -175,7 +175,7 @@ public actor MirrorEngine {
         }
         box.start()
         activeStreams[rule.id] = box
-        activeStatuses[rule.id] = MirrorRuntimeStatus(state: .watching, detail: "Отслеживается", pendingCount: 0)
+        activeStatuses[rule.id] = MirrorRuntimeStatus(state: .watching, detail: L10n.tr("mirror.status.watching"), pendingCount: 0)
         notifyStatusChanged()
     }
 
@@ -297,7 +297,7 @@ public actor MirrorEngine {
         let allRelPaths = Set(localByRelPath.keys).union(cloudByRelPath.keys).sorted()
         setStatus(
             ruleID: rule.id,
-            MirrorRuntimeStatus(state: .syncing, detail: "Проверка \(allRelPaths.count) файлов…", pendingCount: allRelPaths.count)
+            MirrorRuntimeStatus(state: .syncing, detail: L10n.tr("mirror.status.checkingFiles", Int64(allRelPaths.count)), pendingCount: allRelPaths.count)
         )
 
         var remaining = allRelPaths.count
@@ -313,7 +313,7 @@ public actor MirrorEngine {
             if remaining > 0 {
                 setStatus(
                     ruleID: rule.id,
-                    MirrorRuntimeStatus(state: .syncing, detail: "Синхронизация (осталось \(remaining))…", pendingCount: remaining)
+                    MirrorRuntimeStatus(state: .syncing, detail: L10n.tr("mirror.status.syncingRemaining", Int64(remaining)), pendingCount: remaining)
                 )
             }
         }
@@ -321,7 +321,7 @@ public actor MirrorEngine {
         if !Task.isCancelled {
             try? database.updateMirrorSyncTimestamp(id: rule.id)
             let finalState: MirrorRuntimeStatus = isWatching(ruleID: rule.id)
-                ? MirrorRuntimeStatus(state: .watching, detail: "Отслеживается", pendingCount: 0)
+                ? MirrorRuntimeStatus(state: .watching, detail: L10n.tr("mirror.status.watching"), pendingCount: 0)
                 : .paused
             setStatus(ruleID: rule.id, finalState)
         }

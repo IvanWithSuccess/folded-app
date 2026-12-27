@@ -94,10 +94,11 @@ public enum MirrorReconciler {
         let ns = originalName as NSString
         let stem = ns.deletingPathExtension
         let ext = ns.pathExtension
+        let conflictWord = L10n.tr("filename.conflictWord")
         if ext.isEmpty {
-            return "\(originalName) (конфликт \(stamp))"
+            return "\(originalName) (\(conflictWord) \(stamp))"
         }
-        return "\(stem) (конфликт \(stamp)).\(ext)"
+        return "\(stem) (\(conflictWord) \(stamp)).\(ext)"
     }
 }
 

@@ -141,18 +141,19 @@ struct FileSystemLifecycleScenarioTests {
         try db.saveFile(readme, chunks: [ChunkRecord(fileID: readme.id, chatID: 99, messageID: 556, partIndex: 0, plainSize: 120, storedSize: 120)])
 
         // Duplicate file multiple times in same folder to check unique copy naming
+        let copyWord = L10n.tr("filename.copyWord")
         let dup1 = try #require(try db.duplicateFile(id: img.id, intoFolderID: sub.id))
         let dup2 = try #require(try db.duplicateFile(id: img.id, intoFolderID: sub.id))
-        #expect(dup1.name == "beach (копия).jpg")
-        #expect(dup2.name == "beach (копия 2).jpg")
+        #expect(dup1.name == "beach (\(copyWord)).jpg")
+        #expect(dup2.name == "beach (\(copyWord) 2).jpg")
 
         // Extensionless file duplicate
         let dupReadme = try #require(try db.duplicateFile(id: readme.id, intoFolderID: root.id))
-        #expect(dupReadme.name == "README (копия)")
+        #expect(dupReadme.name == "README (\(copyWord))")
 
         // Duplicate entire nested folder tree
         let clonedRoot = try #require(try db.duplicateFolder(id: root.id, intoParentID: nil))
-        #expect(clonedRoot.name == "Photos (копия)")
+        #expect(clonedRoot.name == "Photos (\(copyWord))")
 
         // Stats of original vs clone match exact counts & bytes
         let origStats = try db.fetchFolderStats(folderID: root.id)

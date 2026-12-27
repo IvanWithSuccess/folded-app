@@ -43,9 +43,9 @@ public enum StreamChunkerError: Error, LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .unreadableSource(let u): return "Не удалось открыть файл \(u.lastPathComponent)."
-        case .checksumMismatch(let e, let a): return "Несовпадение SHA-256 (ожидалось \(e.prefix(8)), получено \(a.prefix(8)))."
-        case .missingChunk(let idx): return "Отсутствует чанк #\(idx) при сборке файла."
+        case .unreadableSource(let u): return L10n.tr("error.chunker.unreadableSource", u.lastPathComponent)
+        case .checksumMismatch(let e, let a): return L10n.tr("error.chunker.checksumMismatch", String(e.prefix(8)), String(a.prefix(8)))
+        case .missingChunk(let idx): return L10n.tr("error.chunker.missingChunk", Int64(idx))
         }
     }
 }

@@ -1,5 +1,6 @@
 import AppKit
 import CoreImage.CIFilterBuiltins
+import FoldedCore
 import SwiftUI
 
 struct AuthFlowView: View {
@@ -19,8 +20,15 @@ struct AuthFlowView: View {
     @FocusState private var focusedField: Field?
 
     enum AuthMode: String, CaseIterable {
-        case qr = "QR-код"
-        case phone = "Телефон"
+        case qr
+        case phone
+
+        var title: String {
+            switch self {
+            case .qr: return L10n.tr("auth.method.qr")
+            case .phone: return L10n.tr("auth.method.phone")
+            }
+        }
 
         var icon: String {
             switch self {
@@ -124,7 +132,7 @@ struct AuthFlowView: View {
                     .font(.system(size: 21, weight: .semibold))
                     .tracking(-0.3)
 
-                Text("Войдите в Telegram, чтобы подключить диск в Finder")
+                Text(L10n.tr("auth.subtitle"))
                     .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -153,7 +161,7 @@ struct AuthFlowView: View {
                 case .idle:
                     VStack(spacing: 12) {
                         ProgressView()
-                        Text("Подключение к Telegram…")
+                        Text(L10n.tr("auth.connecting"))
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
@@ -199,7 +207,7 @@ struct AuthFlowView: View {
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
-                        Button("Повторить") {
+                        Button(L10n.tr("common.retry")) {
                             Task { await model.switchToPhoneLogin() }
                         }
                         .buttonStyle(ApplePrimaryButtonStyle())
@@ -208,9 +216,9 @@ struct AuthFlowView: View {
 
                 case .closed:
                     VStack(spacing: 12) {
-                        Text("Сессия завершена")
+                        Text(L10n.tr("auth.sessionEnded"))
                             .font(.headline)
-                        Button("Войти снова") {
+                        Button(L10n.tr("auth.signInAgain")) {
                             Task { await model.switchToPhoneLogin() }
                         }
                         .buttonStyle(ApplePrimaryButtonStyle())
@@ -221,9 +229,9 @@ struct AuthFlowView: View {
                     VStack(spacing: 12) {
                         ProgressView()
                             .controlSize(.regular)
-                        Text("Вход подтверждён")
+                        Text(L10n.tr("auth.confirmedTitle"))
                             .font(.system(size: 14.5, weight: .semibold))
-                        Text("Загрузка профиля и проверка хранилища в Telegram…")
+                        Text(L10n.tr("auth.confirmedSubtitle"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -235,9 +243,9 @@ struct AuthFlowView: View {
                     VStack(spacing: 12) {
                         ProgressView()
                             .controlSize(.regular)
-                        Text("Подключаем хранилище…")
+                        Text(L10n.tr("auth.connectingHubTitle"))
                             .font(.system(size: 14.5, weight: .semibold))
-                        Text("Загружаем приватные каналы и список файлов…")
+                        Text(L10n.tr("auth.connectingHubSubtitle"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -279,7 +287,7 @@ struct AuthFlowView: View {
                     HStack(spacing: 6) {
                         Image(systemName: mode.icon)
                             .font(.system(size: 12, weight: .medium))
-                        Text(mode.rawValue)
+                        Text(mode.title)
                             .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
                     }
                     .frame(maxWidth: .infinity)
@@ -339,7 +347,7 @@ struct AuthFlowView: View {
                 } else {
                     VStack(spacing: 8) {
                         ProgressView()
-                        Text("Подготовка QR…")
+                        Text(L10n.tr("auth.preparingQR"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -349,9 +357,9 @@ struct AuthFlowView: View {
             .animation(.easeOut(duration: 0.25), value: model.authState)
 
             VStack(alignment: .leading, spacing: 5) {
-                stepRow(number: "1", text: "Откройте Telegram на телефоне")
-                stepRow(number: "2", text: "Настройки → Устройства → Подключить")
-                stepRow(number: "3", text: "Наведите камеру на QR-код (вход занимает 2–5 сек)")
+                stepRow(number: "1", text: L10n.tr("auth.qrStep1"))
+                stepRow(number: "2", text: L10n.tr("auth.qrStep2"))
+                stepRow(number: "3", text: L10n.tr("auth.qrStep3"))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -379,11 +387,11 @@ struct AuthFlowView: View {
             Spacer(minLength: 0)
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("Номер телефона")
+                Text(L10n.tr("auth.phoneLabel"))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
 
-                TextField("+380 95 000 00 00", text: $phoneInput)
+                TextField("+1 555 000 0000", text: $phoneInput)
                     .textFieldStyle(.plain)
                     .font(.system(size: 14))
                     .focused($focusedField, equals: .phone)
@@ -399,13 +407,13 @@ struct AuthFlowView: View {
                 if isBusy {
                     ProgressView().controlSize(.small).tint(.white)
                 } else {
-                    Text("Продолжить")
+                    Text(L10n.tr("common.continue"))
                 }
             }
             .buttonStyle(ApplePrimaryButtonStyle())
             .disabled(phoneInput.trimmingCharacters(in: .whitespacesAndNewlines).count < 7 || isBusy)
 
-            Text("Код подтверждения придёт в Telegram на вашем устройстве.")
+            Text(L10n.tr("auth.phoneHint"))
                 .font(.system(size: 11.5))
                 .foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -423,10 +431,10 @@ struct AuthFlowView: View {
             Spacer(minLength: 0)
 
             VStack(spacing: 4) {
-                Text("Код подтверждения")
+                Text(L10n.tr("auth.codeLabel"))
                     .font(.system(size: 15.5, weight: .semibold))
                 if let phoneHint, !phoneHint.isEmpty {
-                    Text("Отправлен в Telegram на \(phoneHint)")
+                    Text(L10n.tr("auth.codeSentTo", phoneHint))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -448,7 +456,7 @@ struct AuthFlowView: View {
                 if isBusy {
                     ProgressView().controlSize(.small).tint(.white)
                 } else {
-                    Text("Подтвердить")
+                    Text(L10n.tr("auth.confirm"))
                 }
             }
             .buttonStyle(ApplePrimaryButtonStyle())
@@ -459,7 +467,7 @@ struct AuthFlowView: View {
                 authMode = .phone
                 Task { await model.switchToPhoneLogin() }
             } label: {
-                Label("Изменить номер", systemImage: "chevron.left")
+                Label(L10n.tr("auth.changePhone"), systemImage: "chevron.left")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -482,10 +490,10 @@ struct AuthFlowView: View {
                     .font(.system(size: 24, weight: .medium))
                     .foregroundStyle(Color.accentColor)
                     .padding(.bottom, 2)
-                Text("Облачный пароль")
+                Text(L10n.tr("auth.cloudPassword"))
                     .font(.system(size: 15.5, weight: .semibold))
                 if !hint.isEmpty {
-                    Text("Подсказка: \(hint)")
+                    Text(L10n.tr("auth.passwordHint", hint))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -494,9 +502,9 @@ struct AuthFlowView: View {
             HStack(spacing: 8) {
                 Group {
                     if showPassword {
-                        TextField("Введите пароль", text: $passwordInput)
+                        TextField(L10n.tr("auth.enterPassword"), text: $passwordInput)
                     } else {
-                        SecureField("Введите пароль", text: $passwordInput)
+                        SecureField(L10n.tr("auth.enterPassword"), text: $passwordInput)
                     }
                 }
                 .textFieldStyle(.plain)
@@ -523,7 +531,7 @@ struct AuthFlowView: View {
                 if isBusy {
                     ProgressView().controlSize(.small).tint(.white)
                 } else {
-                    Text("Войти")
+                    Text(L10n.tr("auth.signIn"))
                 }
             }
             .buttonStyle(ApplePrimaryButtonStyle())
@@ -540,9 +548,9 @@ struct AuthFlowView: View {
     private var credentialsSetupCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Настройка Telegram API")
+                Text(L10n.tr("auth.apiSetupTitle"))
                     .font(.system(size: 15.5, weight: .semibold))
-                Text("Укажите API ID и API Hash с my.telegram.org.")
+                Text(L10n.tr("auth.apiSetupSubtitle"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -561,7 +569,7 @@ struct AuthFlowView: View {
                 .focused($focusedField, equals: .apiHash)
                 .background(inputBackground(isFocused: focusedField == .apiHash))
 
-            Button("Продолжить") {
+            Button(L10n.tr("common.continue")) {
                 guard let id = Int(manualAPIID.trimmingCharacters(in: .whitespaces)),
                       !manualAPIHash.isEmpty else { return }
                 Task { await model.configureManualAPICredentials(apiID: id, apiHash: manualAPIHash) }

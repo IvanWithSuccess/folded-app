@@ -32,7 +32,7 @@ public enum IPCError: Error, LocalizedError, Sendable {
         switch self {
         case .hostNotRunning: return AppPaths.hostDisconnectedReason
         case .remoteError(let msg): return msg
-        case .invalidResponse: return "Некорректный ответ IPC сервера."
+        case .invalidResponse: return L10n.tr("error.ipc.invalidResponse")
         }
     }
 }

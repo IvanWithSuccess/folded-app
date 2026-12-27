@@ -14,12 +14,12 @@ public enum FileCategory: String, CaseIterable, Sendable, Identifiable {
 
     public var title: String {
         switch self {
-        case .all: return "Все файлы"
-        case .recent: return "Недавние"
-        case .media: return "Фото и видео"
-        case .documents: return "Документы"
-        case .starred: return "Избранное"
-        case .trash: return "Корзина"
+        case .all: return L10n.tr("records.category.all")
+        case .recent: return L10n.tr("records.category.recent")
+        case .media: return L10n.tr("records.category.media")
+        case .documents: return L10n.tr("records.category.documents")
+        case .starred: return L10n.tr("records.category.starred")
+        case .trash: return L10n.tr("records.category.trash")
         }
     }
 
@@ -331,15 +331,15 @@ public enum MirrorSyncMode: String, Codable, Sendable, CaseIterable, Hashable, I
 
     public var title: String {
         switch self {
-        case .twoWay: return "Двустороннее (Mac ↔ Облако)"
-        case .uploadOnly: return "Только бэкап (Mac → Облако)"
+        case .twoWay: return L10n.tr("mirror.mode.twoWay")
+        case .uploadOnly: return L10n.tr("mirror.mode.uploadOnly")
         }
     }
 
     public var shortLabel: String {
         switch self {
-        case .twoWay: return "Mac ↔ Облако"
-        case .uploadOnly: return "Mac → Облако"
+        case .twoWay: return L10n.tr("mirror.mode.twoWayShort")
+        case .uploadOnly: return L10n.tr("mirror.mode.uploadOnlyShort")
         }
     }
 

@@ -19,9 +19,9 @@ struct MirrorsView: View {
             // Header
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Зеркала папок Mac")
+                    Text(L10n.tr("mirrors.title"))
                         .font(.system(size: 14, weight: .semibold))
-                    Text("Синхронизация папок Mac ↔ Облако (без удаления файлов, с защитой от конфликтов по SHA-256).")
+                    Text(L10n.tr("mirrors.subtitle"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -32,16 +32,16 @@ struct MirrorsView: View {
                     Button {
                         pickLocalFolderForMirror()
                     } label: {
-                        Label("С Mac в облако…", systemImage: "laptopcomputer.and.arrow.down")
+                        Label(L10n.tr("mirrors.macToCloud"), systemImage: "laptopcomputer.and.arrow.down")
                     }
 
                     Button {
                         showCloudToLocalSheet = true
                     } label: {
-                        Label("Из облака на Mac…", systemImage: "icloud.and.arrow.down")
+                        Label(L10n.tr("mirrors.cloudToMac"), systemImage: "icloud.and.arrow.down")
                     }
                 } label: {
-                    Label("Добавить зеркало", systemImage: "plus")
+                    Label(L10n.tr("mirrors.add"), systemImage: "plus")
                 }
                 .menuStyle(.borderedButton)
                 .fixedSize()
@@ -53,22 +53,22 @@ struct MirrorsView: View {
 
             if model.mirrorRules.isEmpty {
                 ContentUnavailableView {
-                    Label("Зеркала не настроены", systemImage: "folder.badge.gearshape")
+                    Label(L10n.tr("mirrors.emptyTitle"), systemImage: "folder.badge.gearshape")
                 } description: {
-                    Text("Свяжите локальную папку на Mac с папкой в Folded Cloud — или выгрузите существующую облачную папку на этот MacBook для работы с нескольких компьютеров.")
+                    Text(L10n.tr("mirrors.emptyDesc"))
                 } actions: {
                     HStack(spacing: 10) {
                         Button {
                             pickLocalFolderForMirror()
                         } label: {
-                            Label("С Mac в облако…", systemImage: "folder.badge.plus")
+                            Label(L10n.tr("mirrors.macToCloud"), systemImage: "folder.badge.plus")
                         }
                         .buttonStyle(.borderedProminent)
 
                         Button {
                             showCloudToLocalSheet = true
                         } label: {
-                            Label("Из облака на Mac…", systemImage: "icloud.and.arrow.down")
+                            Label(L10n.tr("mirrors.cloudToMac"), systemImage: "icloud.and.arrow.down")
                         }
                         .buttonStyle(.bordered)
                     }
@@ -111,19 +111,19 @@ struct MirrorsView: View {
             MirrorVersionsBrowserSheet(rule: rule)
                 .environment(model)
         }
-        .alert("Удалить правило зеркала?", isPresented: Binding(
+        .alert(L10n.tr("mirrors.deleteAlertTitle"), isPresented: Binding(
             get: { rulePendingDelete != nil },
             set: { if !$0 { rulePendingDelete = nil } }
         )) {
-            Button("Отмена", role: .cancel) { rulePendingDelete = nil }
-            Button("Удалить правило", role: .destructive) {
+            Button(L10n.tr("common.cancel"), role: .cancel) { rulePendingDelete = nil }
+            Button(L10n.tr("mirrors.deleteRule"), role: .destructive) {
                 if let rule = rulePendingDelete {
                     rulePendingDelete = nil
                     Task { await model.deleteMirrorRule(rule) }
                 }
             }
         } message: {
-            Text("Синхронизация папки будет остановлена. Локальные файлы на MacBook и файлы в облаке останутся нетронутыми.")
+            Text(L10n.tr("mirrors.deleteAlertDesc"))
         }
     }
 
@@ -131,11 +131,11 @@ struct MirrorsView: View {
 
     private func editRuleSheet(rule: MirrorRuleRecord) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Параметры зеркала «\(URL(fileURLWithPath: rule.localPath).lastPathComponent)»")
+            Text(L10n.tr("mirrors.editTitle", URL(fileURLWithPath: rule.localPath).lastPathComponent))
                 .font(.headline)
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("Режим синхронизации")
+                Text(L10n.tr("mirrors.syncMode"))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
                 Picker("", selection: $editSyncMode) {
@@ -146,18 +146,18 @@ struct MirrorsView: View {
                 .labelsHidden()
                 Text(
                     editSyncMode == .twoWay
-                        ? "Двусторонняя синхронизация (добавление и обновление без удаления файлов)."
-                        : "Только односторонняя выгрузка изменений с этого Mac в облако."
+                        ? L10n.tr("mirrors.editTwoWayDesc")
+                        : L10n.tr("mirrors.editUploadOnlyDesc")
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
             }
 
-            Toggle("Сохранять историю версий при изменении файлов", isOn: $editKeepHistory)
+            Toggle(L10n.tr("mirrors.keepHistory"), isOn: $editKeepHistory)
                 .font(.system(size: 12.5))
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("Игнорировать файлы (через запятую)")
+                Text(L10n.tr("mirrors.ignorePatterns"))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
                 TextField(".DS_Store, .git, *.tmp", text: $editIgnorePatterns)
@@ -167,8 +167,8 @@ struct MirrorsView: View {
 
             HStack {
                 Spacer()
-                Button("Отмена") { editingRule = nil }
-                Button("Сохранить") {
+                Button(L10n.tr("common.cancel")) { editingRule = nil }
+                Button(L10n.tr("common.save")) {
                     var updated = rule
                     updated.syncMode = editSyncMode
                     updated.keepHistory = editKeepHistory
@@ -186,7 +186,7 @@ struct MirrorsView: View {
     // MARK: - Mirror Rule Card
 
     private func mirrorRuleCard(_ rule: MirrorRuleRecord) -> some View {
-        let runtime = model.mirrorRuntimeStatuses[rule.id] ?? (rule.enabled ? MirrorRuntimeStatus(state: .watching, detail: "Отслеживается", pendingCount: 0) : .paused)
+        let runtime = model.mirrorRuntimeStatuses[rule.id] ?? (rule.enabled ? MirrorRuntimeStatus(state: .watching, detail: L10n.tr("mirror.status.watching"), pendingCount: 0) : .paused)
         let stats = model.mirrorFolderStats[rule.id]
         let folderName = URL(fileURLWithPath: rule.localPath).lastPathComponent
         let cloudName = model.cloudFolderDisplayName(for: rule.remoteFolderID)
@@ -211,7 +211,7 @@ struct MirrorsView: View {
                             .padding(.vertical, 1.5)
                             .background((rule.syncMode == .twoWay ? Color.accentColor : Color.primary).opacity(0.08), in: Capsule())
                         if rule.keepHistory {
-                            Text("Версии")
+                            Text(L10n.tr("mirrors.versionsBadge"))
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 6)
@@ -236,7 +236,7 @@ struct MirrorsView: View {
                         Image(systemName: "arrow.triangle.2.circlepath")
                     }
                     .buttonStyle(.bordered)
-                    .help("Синхронизировать сейчас")
+                    .help(L10n.tr("mirrors.helpSyncNow"))
                     .disabled(!rule.enabled || runtime.state == .syncing || runtime.state == .cloudTrashed)
 
                     Button {
@@ -248,7 +248,7 @@ struct MirrorsView: View {
                         Image(systemName: "slider.horizontal.3")
                     }
                     .buttonStyle(.bordered)
-                    .help("Параметры зеркала")
+                    .help(L10n.tr("mirrors.helpOptions"))
 
                     Toggle("", isOn: Binding(
                         get: { rule.enabled },
@@ -264,7 +264,7 @@ struct MirrorsView: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .help("Удалить правило зеркала")
+                    .help(L10n.tr("mirrors.helpDelete"))
                 }
             }
 
@@ -272,16 +272,16 @@ struct MirrorsView: View {
                 HStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
-                    Text("Облачная папка перемещена в Корзину Finder. Синхронизация на паузе, локальные файлы на Mac не затронуты.")
+                    Text(L10n.tr("mirrors.trashedWarning"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
-                    Button("Восстановить") {
+                    Button(L10n.tr("common.restore")) {
                         Task { await model.restoreMirrorCloudFolder(rule) }
                     }
                     .buttonStyle(.borderedProminent)
-                    Button("Удалить правило") {
+                    Button(L10n.tr("mirrors.deleteRule")) {
                         Task { await model.deleteMirrorRule(rule) }
                     }
                     .buttonStyle(.bordered)
@@ -300,7 +300,7 @@ struct MirrorsView: View {
             HStack(spacing: 14) {
                 if let stats {
                     Label(
-                        "\(stats.fileCount) файлов · \(ByteCountFormatter.string(fromByteCount: stats.totalBytes, countStyle: .file))",
+                        "\(L10n.filesCount(stats.fileCount)) · \(ByteCountFormatter.string(fromByteCount: stats.totalBytes, countStyle: .file))",
                         systemImage: "doc.on.doc"
                     )
                     .font(.system(size: 11))
@@ -321,18 +321,18 @@ struct MirrorsView: View {
                 Button {
                     versionsBrowserRule = rule
                 } label: {
-                    Label("История версий", systemImage: "clock.arrow.circlepath")
+                    Label(L10n.tr("versions.title"), systemImage: "clock.arrow.circlepath")
                 }
                 .buttonStyle(.link)
                 .font(.system(size: 11))
 
-                Button("Локальная папка") {
+                Button(L10n.tr("mirrors.localFolder")) {
                     NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: rule.localPath)
                 }
                 .buttonStyle(.link)
                 .font(.system(size: 11))
 
-                Button("В облаке (Finder)") {
+                Button(L10n.tr("mirrors.inCloudFinder")) {
                     Task { await model.revealMirrorCloudFolderInFinder(rule) }
                 }
                 .buttonStyle(.link)
@@ -424,7 +424,7 @@ private struct LocalToCloudMirrorSheet: View {
                     .resizable()
                     .frame(width: 34, height: 34)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Новое зеркало (с Mac в облако)")
+                    Text(L10n.tr("mirrors.sheetLocalTitle"))
                         .font(.headline)
                     Text(abbreviatePath(localURL.path))
                         .font(.caption)
@@ -435,16 +435,16 @@ private struct LocalToCloudMirrorSheet: View {
             }
 
             if !cloudFolders.isEmpty {
-                Picker("Папка в облаке", selection: $attachToExistingCloud) {
-                    Text("Создать новую папку").tag(false)
-                    Text("Связать с существующей").tag(true)
+                Picker(L10n.tr("common.cloudFolder"), selection: $attachToExistingCloud) {
+                    Text(L10n.tr("mirrors.createNewCloudFolder")).tag(false)
+                    Text(L10n.tr("mirrors.attachExistingCloudFolder")).tag(true)
                 }
                 .pickerStyle(.segmented)
             }
 
             if attachToExistingCloud && !cloudFolders.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Выберите папку в Folded Cloud")
+                    Text(L10n.tr("mirrors.chooseCloudFolder"))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                     Picker("", selection: $selectedExistingCloudID) {
@@ -453,22 +453,22 @@ private struct LocalToCloudMirrorSheet: View {
                         }
                     }
                     .labelsHidden()
-                    Text("Совпадающие файлы не будут перекачиваться заново (сверка по SHA-256).")
+                    Text(L10n.tr("mirrors.dedupNote"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Название новой папки в Folded Cloud")
+                    Text(L10n.tr("mirrors.newCloudFolderLabel"))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
-                    TextField("Название папки в облаке", text: $newRemoteName)
+                    TextField(L10n.tr("mirrors.newCloudFolderPlaceholder"), text: $newRemoteName)
                         .textFieldStyle(.roundedBorder)
                 }
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("Режим синхронизации")
+                Text(L10n.tr("mirrors.syncMode"))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
                 Picker("", selection: $syncMode) {
@@ -479,18 +479,18 @@ private struct LocalToCloudMirrorSheet: View {
                 .labelsHidden()
                 Text(
                     syncMode == .twoWay
-                        ? "Добавляет и обновляет файлы в обе стороны. Удаления не стирают файлы на других устройствах."
-                        : "Только загружает новые и изменённые файлы с этого Mac в облако."
+                        ? L10n.tr("mirrors.twoWayFullDesc")
+                        : L10n.tr("mirrors.uploadOnlyFullDesc")
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
             }
 
-            Toggle("Сохранять историю версий при изменении файлов", isOn: $keepHistory)
+            Toggle(L10n.tr("mirrors.keepHistory"), isOn: $keepHistory)
                 .font(.system(size: 12.5))
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("Игнорировать файлы (через запятую)")
+                Text(L10n.tr("mirrors.ignorePatterns"))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
                 TextField(".DS_Store, .git, *.tmp", text: $ignorePatterns)
@@ -500,9 +500,9 @@ private struct LocalToCloudMirrorSheet: View {
 
             HStack {
                 Spacer()
-                Button("Отмена") { dismiss() }
+                Button(L10n.tr("common.cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("Запустить зеркало") {
+                Button(L10n.tr("mirrors.startMirror")) {
                     let useExisting = attachToExistingCloud && !selectedExistingCloudID.isEmpty
                     let existingID: String? = useExisting ? selectedExistingCloudID : nil
                     let trimmed = newRemoteName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -562,7 +562,7 @@ private struct CloudToLocalMirrorSheet: View {
     }
 
     private var previewLocalPath: String {
-        guard let base = chosenLocalParentURL else { return "Не выбрана" }
+        guard let base = chosenLocalParentURL else { return L10n.tr("common.notSelected") }
         let full = (createSubfolderLocally && selectedCloud != nil)
             ? base.appendingPathComponent(selectedCloud!.folder.name).path
             : base.path
@@ -578,9 +578,9 @@ private struct CloudToLocalMirrorSheet: View {
                     .foregroundStyle(Color.accentColor)
                     .frame(width: 34, height: 34)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Зеркало из облака на этот Mac")
+                    Text(L10n.tr("mirrors.sheetCloudTitle"))
                         .font(.headline)
-                    Text("Скачает папку из Folded Cloud на диск и свяжет её для двусторонней работы.")
+                    Text(L10n.tr("mirrors.sheetCloudSubtitle"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -595,20 +595,20 @@ private struct CloudToLocalMirrorSheet: View {
                     }
                 }
                 .buttonStyle(.bordered)
-                .help("Обновить список облачных папок")
+                .help(L10n.tr("mirrors.refreshCloudFoldersHelp"))
                 .disabled(isRefreshing)
             }
 
             if cloudFolders.isEmpty {
                 ContentUnavailableView(
-                    "В облаке пока нет папок",
+                    L10n.tr("mirrors.noCloudFoldersTitle"),
                     systemImage: "folder",
-                    description: Text("Создайте папку в диске Folded Cloud в Finder или нажмите кнопку обновления сверху, если папки ещё синхронизируются.")
+                    description: Text(L10n.tr("mirrors.noCloudFoldersDesc"))
                 )
                 .frame(height: 150)
             } else {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Папка в Folded Cloud (\(cloudFolders.count))")
+                    Text(L10n.tr("mirrors.cloudFolderCount", Int64(cloudFolders.count)))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                     Picker("", selection: $chosenCloudFolderID) {
@@ -620,7 +620,7 @@ private struct CloudToLocalMirrorSheet: View {
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Куда сохранить на этом Mac")
+                    Text(L10n.tr("mirrors.saveLocationMac"))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                     HStack(spacing: 8) {
@@ -637,7 +637,7 @@ private struct CloudToLocalMirrorSheet: View {
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                                     .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
                             )
-                        Button("Выбрать…") {
+                        Button(L10n.tr("common.chooseEllipsis")) {
                             let panel = NSOpenPanel()
                             panel.canChooseFiles = false
                             panel.canChooseDirectories = true
@@ -650,12 +650,12 @@ private struct CloudToLocalMirrorSheet: View {
                         .buttonStyle(.bordered)
                     }
 
-                    Toggle("Создать подпапку «\(selectedCloud?.folder.name ?? "Папка")» внутри выбранной директории", isOn: $createSubfolderLocally)
+                    Toggle(L10n.tr("mirrors.createSubfolderToggle", selectedCloud?.folder.name ?? L10n.tr("common.folder")), isOn: $createSubfolderLocally)
                         .font(.system(size: 12))
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Режим синхронизации")
+                    Text(L10n.tr("mirrors.syncMode"))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                     Picker("", selection: $syncMode) {
@@ -666,15 +666,15 @@ private struct CloudToLocalMirrorSheet: View {
                     .labelsHidden()
                 }
 
-                Toggle("Сохранять историю версий при изменении файлов", isOn: $keepHistory)
+                Toggle(L10n.tr("mirrors.keepHistory"), isOn: $keepHistory)
                     .font(.system(size: 12.5))
             }
 
             HStack {
                 Spacer()
-                Button("Отмена") { dismiss() }
+                Button(L10n.tr("common.cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("Подключить и скачать") {
+                Button(L10n.tr("mirrors.connectAndDownload")) {
                     guard let base = chosenLocalParentURL, let chosen = selectedCloud else { return }
                     let targetLocal = createSubfolderLocally
                         ? base.appendingPathComponent(chosen.folder.name, isDirectory: true)

@@ -19,12 +19,12 @@ struct SettingsView: View {
     private var chunkPresets: [(label: String, gb: Double)] {
         let maxGB = (model.userProfile?.isPremium == true) ? 3.9 : 1.9
         var list: [(String, Double)] = [
-            ("500 МБ", 0.5),
-            ("1 ГБ", 1.0),
-            ("1.9 ГБ (стандарт)", 1.9)
+            (L10n.tr("settings.chunk.500mb"), 0.5),
+            (L10n.tr("settings.chunk.1gb"), 1.0),
+            (L10n.tr("settings.chunk.19gb"), 1.9)
         ]
         if maxGB > 1.9 {
-            list.append(("3.9 ГБ (Premium)", 3.9))
+            list.append((L10n.tr("settings.chunk.39gb"), 3.9))
         }
         return list
     }
@@ -76,7 +76,7 @@ struct SettingsView: View {
                         Label("Finder", systemImage: "folder")
                     }
                     .buttonStyle(.borderedProminent)
-                    .help("Открыть виртуальный диск Folded Cloud в Finder")
+                    .help(L10n.tr("settings.helpFinderToolbar"))
 
                     Button {
                         model.showHelpSheet = true
@@ -84,7 +84,7 @@ struct SettingsView: View {
                         Image(systemName: "questionmark.circle")
                     }
                     .buttonStyle(.bordered)
-                    .help("Справка и частые вопросы")
+                    .help(L10n.tr("help.title"))
                 }
             }
             .padding(.horizontal, 18)
@@ -156,9 +156,9 @@ struct SettingsView: View {
                 Task { await model.refreshFileProviderStatus() }
             }
         }
-        .alert("Выйти из аккаунта Telegram?", isPresented: $confirmLogout) {
-            Button("Отмена", role: .cancel) {}
-            Button("Выйти", role: .destructive) {
+        .alert(L10n.tr("settings.logoutAlertTitle"), isPresented: $confirmLogout) {
+            Button(L10n.tr("common.cancel"), role: .cancel) {}
+            Button(L10n.tr("common.signOut"), role: .destructive) {
                 isLoggingOut = true
                 Task {
                     await model.logout()
@@ -166,15 +166,15 @@ struct SettingsView: View {
                 }
             }
         } message: {
-            Text("Локальная сессия, кэш на Mac и диск в Finder будут отключены. Все файлы в Telegram останутся в сохранности.")
+            Text(L10n.tr("settings.logoutAlertDesc"))
         }
-        .alert("Сбросить настройки по умолчанию?", isPresented: $confirmResetSettings) {
-            Button("Отмена", role: .cancel) {}
-            Button("Сбросить", role: .destructive) {
+        .alert(L10n.tr("settings.resetAlertTitle"), isPresented: $confirmResetSettings) {
+            Button(L10n.tr("common.cancel"), role: .cancel) {}
+            Button(L10n.tr("common.reset"), role: .destructive) {
                 Task { await model.resetSettingsToDefaults() }
             }
         } message: {
-            Text("Потоки загрузки (3), лимит кэша (10 ГБ) и размер части файла вернутся к стандартным значениям. Аккаунт и ключи шифрования не затронутся.")
+            Text(L10n.tr("settings.resetAlertDesc"))
         }
         .sheet(isPresented: $bindable.showHelpSheet) {
             HelpGuideView {
@@ -189,9 +189,9 @@ struct SettingsView: View {
         }
         .sheet(isPresented: $showImportKeySheet) {
             VStack(alignment: .leading, spacing: 16) {
-                Text("Импорт ключа шифрования")
+                Text(L10n.tr("settings.importKeyTitle"))
                     .font(.headline)
-                Text("Введите ключ восстановления формата XXXX-XXXX-… с другого Mac, чтобы расшифровывать ранее загруженные файлы.")
+                Text(L10n.tr("settings.importKeyDesc"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -199,12 +199,12 @@ struct SettingsView: View {
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.caption, design: .monospaced))
                 HStack {
-                    Button("Отмена") {
+                    Button(L10n.tr("common.cancel")) {
                         importKeyText = ""
                         showImportKeySheet = false
                     }
                     Spacer()
-                    Button("Импортировать") {
+                    Button(L10n.tr("settings.importBtn")) {
                         do {
                             try model.importRecoveryKey(importKeyText)
                             importKeyText = ""
@@ -242,12 +242,12 @@ struct SettingsView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(model.fileProviderStatus == .needsUserApproval
-                    ? "Диск Folded Cloud отключён в настройках macOS"
-                    : "Диск Folded Cloud не подключён в Finder")
+                    ? L10n.tr("settings.fpDisabledBannerTitle")
+                    : L10n.tr("settings.fpNotConnectedBannerTitle"))
                     .font(.system(size: 13, weight: .semibold))
                 Text(model.fileProviderStatus == .needsUserApproval
-                    ? "Откройте Системные настройки → Объекты входа и расширения → File Providers и включите «Folded Cloud»."
-                    : "Нажмите «Подключить диск», чтобы добавить Folded Cloud в боковую панель Finder.")
+                    ? L10n.tr("settings.fpDisabledBannerDesc")
+                    : L10n.tr("settings.fpNotConnectedBannerDesc"))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -256,17 +256,17 @@ struct SettingsView: View {
             Spacer(minLength: 8)
 
             if model.fileProviderStatus == .needsUserApproval {
-                Button("Включить…") {
+                Button(L10n.tr("settings.enableEllipsis")) {
                     Task { await model.openFileProviderSettings() }
                 }
                 .buttonStyle(.borderedProminent)
 
-                Button("Проверить") {
+                Button(L10n.tr("common.check")) {
                     Task { await model.refreshFileProviderStatus() }
                 }
                 .buttonStyle(.bordered)
             } else {
-                Button("Подключить диск") {
+                Button(L10n.tr("settings.connectDrive")) {
                     Task { await model.reregisterFileProvider() }
                 }
                 .buttonStyle(.borderedProminent)
@@ -292,7 +292,7 @@ struct SettingsView: View {
     private var resetDefaultsRow: some View {
         HStack {
             Spacer()
-            Button("Сбросить настройки по умолчанию") {
+            Button(L10n.tr("settings.resetDefaultsBtn")) {
                 confirmResetSettings = true
             }
             .buttonStyle(.bordered)
@@ -316,10 +316,10 @@ struct SettingsView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
-                    Text(model.userProfile?.displayName ?? "Не авторизован")
+                    Text(model.userProfile?.displayName ?? L10n.tr("settings.notSignedIn"))
                         .font(.system(size: 14.5, weight: .semibold))
                     if let profile = model.userProfile {
-                        Text(profile.isPremium ? "Premium · 3.9 ГБ" : "Стандарт · 1.9 ГБ")
+                        Text(profile.isPremium ? L10n.tr("onboarding.premiumBadge") : L10n.tr("settings.tierStandard"))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(profile.isPremium ? .purple : .secondary)
                             .padding(.horizontal, 7)
@@ -353,7 +353,7 @@ struct SettingsView: View {
                     if isLoggingOut {
                         ProgressView().controlSize(.small)
                     } else {
-                        Text("Выйти")
+                        Text(L10n.tr("common.signOut"))
                     }
                 }
                 .buttonStyle(.bordered)
@@ -373,34 +373,34 @@ struct SettingsView: View {
 
     private var finderSection: some View {
         SettingsGroup(
-            title: "Виртуальный диск в Finder",
-            footer: "Folded Cloud работает как нативный облачный диск прямо в Finder (как iCloud Drive). После закрытия этого окна агент продолжает тихо работать в строке меню."
+            title: L10n.tr("settings.virtualDriveSection"),
+            footer: L10n.tr("settings.virtualDriveFooter")
         ) {
             SettingsRow(
                 icon: "folder.fill",
                 iconColor: .blue,
-                title: "Диск Folded Cloud",
+                title: L10n.tr("settings.driveRowTitle"),
                 subtitle: finderStatusSubtitle
             ) {
                 HStack(spacing: 8) {
                     if model.fileProviderStatus == .needsUserApproval {
-                        Button("Включить…") {
+                        Button(L10n.tr("settings.enableEllipsis")) {
                             Task { await model.openFileProviderSettings() }
                         }
                         .buttonStyle(.borderedProminent)
                     } else if model.fileProviderStatus == .enabled {
-                        Button("Переподключить") {
+                        Button(L10n.tr("settings.reconnect")) {
                             Task { await model.reregisterFileProvider() }
                         }
                         .buttonStyle(.bordered)
-                        .help("Пересоздать домен Finder при рассинхронизации")
+                        .help(L10n.tr("settings.reconnectHelp"))
 
-                        Button("Открыть") {
+                        Button(L10n.tr("common.open")) {
                             Task { await model.revealInFinder() }
                         }
                         .buttonStyle(.borderedProminent)
                     } else {
-                        Button("Подключить") {
+                        Button(L10n.tr("settings.connectShort")) {
                             Task { await model.reregisterFileProvider() }
                         }
                         .buttonStyle(.borderedProminent)
@@ -413,7 +413,7 @@ struct SettingsView: View {
             SettingsRow(
                 icon: "tray.full.fill",
                 iconColor: model.storageHubHealth.isHealthy ? .indigo : .red,
-                title: "Точка хранения в Telegram",
+                title: L10n.tr("onboarding.section.hub"),
                 subtitle: storageHubSubtitle
             ) {
                 Text(storageHubBadgeText)
@@ -425,7 +425,7 @@ struct SettingsView: View {
                         (model.storageHubHealth.isHealthy ? Color.primary : Color.red).opacity(0.08),
                         in: Capsule()
                     )
-                    .help("Точка хранения выбирается при входе в аккаунт")
+                    .help(L10n.tr("settings.hubHelp"))
             }
 
             Divider().padding(.leading, 48)
@@ -433,8 +433,8 @@ struct SettingsView: View {
             SettingsRow(
                 icon: "arrow.triangle.2.circlepath",
                 iconColor: .teal,
-                title: "Синхронизация с Telegram",
-                subtitle: "\(pluralizedFiles(model.storageStats.totalFiles)) · \(ByteCountFormatter.string(fromByteCount: model.storageStats.totalCloudBytes, countStyle: .file))"
+                title: L10n.tr("menu.syncTelegram"),
+                subtitle: "\(L10n.filesCount(model.storageStats.totalFiles)) · \(ByteCountFormatter.string(fromByteCount: model.storageStats.totalCloudBytes, countStyle: .file))"
             ) {
                 Button {
                     Task { await model.syncNow() }
@@ -442,7 +442,7 @@ struct SettingsView: View {
                     if model.isSyncingManifest {
                         ProgressView().controlSize(.small)
                     } else {
-                        Text("Синхронизировать")
+                        Text(L10n.tr("settings.syncBtn"))
                     }
                 }
                 .buttonStyle(.bordered)
@@ -454,10 +454,10 @@ struct SettingsView: View {
             SettingsRow(
                 icon: "power",
                 iconColor: model.autostartRequiresApproval ? .orange : .gray,
-                title: "Запускать при входе в macOS",
+                title: L10n.tr("settings.launchAtLogin"),
                 subtitle: model.autostartRequiresApproval
-                    ? "Требуется разрешение в Системных настройках → Объекты входа"
-                    : "Работает тихо в строке меню без иконки в Dock"
+                    ? L10n.tr("settings.launchAtLoginApproval")
+                    : L10n.tr("settings.launchAtLoginSub")
             ) {
                 Toggle("", isOn: Binding(
                     get: { model.autostartEnabled },
@@ -472,30 +472,30 @@ struct SettingsView: View {
     private var storageHubBadgeText: String {
         switch model.storageHubHealth {
         case .unknown:
-            return "Проверка…"
+            return L10n.tr("settings.hubBadge.checking")
         case .healthy(_, let isSaved):
-            return isSaved ? "Избранное" : "Приватный"
+            return isSaved ? L10n.tr("settings.hubBadge.saved") : L10n.tr("settings.hubBadge.private")
         case .outsidersDetected:
-            return "Посторонние"
+            return L10n.tr("settings.hubBadge.extraMembers")
         case .channelBecamePublic:
-            return "Публичный"
+            return L10n.tr("settings.hubBadge.public")
         case .channelDeletedOrInaccessible:
-            return "Недоступен"
+            return L10n.tr("settings.hubBadge.unavailable")
         }
     }
 
     private var storageHubSubtitle: String {
         switch model.storageHubHealth {
         case .unknown:
-            return "Проверка канала…"
+            return L10n.tr("settings.hubSub.checking")
         case .healthy(let title, let isSaved):
-            return isSaved ? "Избранное (Saved Messages)" : "\(title) · только вы"
+            return isSaved ? L10n.tr("hub.savedMessages") : L10n.tr("settings.hubSub.onlyYou", title)
         case .outsidersDetected(let title, let count):
-            return "\(title) · Внимание: участников \(count)!"
+            return L10n.tr("settings.hubSub.extraMembersWarn", title, Int64(count))
         case .channelBecamePublic(let title, let username):
-            return "\(title) · Внимание: публичный (@\(username))!"
+            return L10n.tr("settings.hubSub.publicWarn", title, username)
         case .channelDeletedOrInaccessible:
-            return "Канал удалён или недоступен в Telegram"
+            return L10n.tr("settings.hubSub.deleted")
         }
     }
 
@@ -506,21 +506,23 @@ struct SettingsView: View {
             switch model.storageHubHealth {
             case .outsidersDetected(let name, let count):
                 let e2eeNote = model.isE2EEEnabled
-                    ? "Новые файлы зашифрованы E2EE, но посторонние видят сообщения и незашифрованные файлы."
-                    : "Шифрование E2EE выключено — посторонние могут скачать ваши файлы!"
+                    ? L10n.tr("settings.hubAlert.e2eeOn")
+                    : L10n.tr("settings.hubAlert.e2eeOff")
                 return (
-                    "Угроза утечки данных в канале «\(name)»",
-                    "В канале обнаружены посторонние (участников: \(count)). Удалите их в Telegram и сбросьте ссылку-приглашение, либо выйдите и подключите другой канал. \(e2eeNote)"
+                    L10n.tr("settings.hubAlert.extraTitle", name),
+                    L10n.tr("settings.hubAlert.extraBody", Int64(count), e2eeNote)
                 )
             case .channelBecamePublic(let name, let username):
                 return (
-                    "Канал «\(name)» стал публичным (@\(username))",
-                    "Любой пользователь Telegram может найти этот канал и получить доступ к сообщениям. Сделайте канал снова закрытым в Telegram или выйдите из аккаунта."
+                    L10n.tr("settings.hubAlert.publicTitle", name, username),
+                    L10n.tr("settings.hubAlert.publicBody")
                 )
             case .channelDeletedOrInaccessible(let name):
+                let title = name.map { L10n.tr("settings.hubAlert.deletedTitleNamed", $0) }
+                    ?? L10n.tr("settings.hubAlert.deletedTitleAnon")
                 return (
-                    "Канал хранилища\(name.map { " «\($0)»" } ?? "") удалён или недоступен",
-                    "Синхронизация с Telegram остановлена. Выйдите из аккаунта и выберите новое хранилище при повторном входе."
+                    title,
+                    L10n.tr("settings.hubAlert.deletedBody")
                 )
             default:
                 return ("", "")
@@ -544,12 +546,12 @@ struct SettingsView: View {
             Spacer(minLength: 8)
 
             HStack(spacing: 8) {
-                Button("Проверить") {
+                Button(L10n.tr("common.check")) {
                     Task { await model.refreshStorageHubHealth() }
                 }
                 .buttonStyle(.bordered)
 
-                Button("Выйти…") {
+                Button(L10n.tr("common.signOutEllipsis")) {
                     confirmLogout = true
                 }
                 .buttonStyle(.borderedProminent)
@@ -568,16 +570,16 @@ struct SettingsView: View {
                 .foregroundStyle(Color.accentColor)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("Доступна новая версия Folded Cloud \(update.version.description)")
+                Text(L10n.tr("settings.updateBannerTitle", update.version.description))
                     .font(.system(size: 12.5, weight: .semibold))
-                Text("Текущая версия: \(model.config.appVersion). Обновление проверено по SHA-256 с GitHub Releases.")
+                Text(L10n.tr("settings.updateBannerDesc", model.config.appVersion))
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
             }
 
             Spacer(minLength: 8)
 
-            Button("Подробнее…") {
+            Button(L10n.tr("settings.detailsEllipsis")) {
                 model.showUpdateSheet = true
             }
             .buttonStyle(.bordered)
@@ -591,7 +593,7 @@ struct SettingsView: View {
                 } else if model.updateState.isBusy {
                     ProgressView().controlSize(.small)
                 } else {
-                    Text("Обновить")
+                    Text(L10n.tr("common.update"))
                 }
             }
             .buttonStyle(.borderedProminent)
@@ -606,18 +608,18 @@ struct SettingsView: View {
 
     private var updatesSection: some View {
         SettingsGroup(
-            title: "Обновления приложения",
-            footer: "Обновления загружаются напрямую с GitHub Releases с обязательной проверкой контрольной суммы SHA-256 перед установкой."
+            title: L10n.tr("settings.updatesSection"),
+            footer: L10n.tr("settings.updatesFooter")
         ) {
             SettingsRow(
                 icon: "arrow.down.app.fill",
                 iconColor: .blue,
-                title: "Версия \(model.config.appVersion)",
+                title: L10n.tr("settings.versionTitle", model.config.appVersion),
                 subtitle: updateStatusSubtitle
             ) {
                 HStack(spacing: 8) {
                     if model.updateState.availableUpdate != nil {
-                        Button("Обновить…") {
+                        Button(L10n.tr("common.updateEllipsis")) {
                             model.showUpdateSheet = true
                         }
                         .buttonStyle(.borderedProminent)
@@ -629,7 +631,7 @@ struct SettingsView: View {
                         if case .checking = model.updateState {
                             ProgressView().controlSize(.small)
                         } else {
-                            Text("Проверить")
+                            Text(L10n.tr("common.check"))
                         }
                     }
                     .buttonStyle(.bordered)
@@ -642,8 +644,8 @@ struct SettingsView: View {
             SettingsRow(
                 icon: "bell.badge.fill",
                 iconColor: .indigo,
-                title: "Автоматически проверять обновления",
-                subtitle: "Уведомлять при выходе нового релиза на GitHub"
+                title: L10n.tr("settings.autoCheckUpdates"),
+                subtitle: L10n.tr("settings.autoCheckUpdatesSub")
             ) {
                 Toggle("", isOn: Binding(
                     get: { model.autoCheckUpdates },
@@ -658,8 +660,8 @@ struct SettingsView: View {
             SettingsRow(
                 icon: "sparkles",
                 iconColor: .teal,
-                title: "Автоматически устанавливать обновления",
-                subtitle: "Скачивает, проверяет SHA-256 и обновляет, когда нет активных передач"
+                title: L10n.tr("settings.autoInstallUpdates"),
+                subtitle: L10n.tr("settings.autoInstallUpdatesSub")
             ) {
                 Toggle("", isOn: Binding(
                     get: { model.autoInstallUpdates },
@@ -674,19 +676,19 @@ struct SettingsView: View {
     private var updateStatusSubtitle: String {
         switch model.updateState {
         case .idle:
-            return "Проверка обновлений с GitHub Releases"
+            return L10n.tr("settings.updateState.idle")
         case .checking:
-            return "Проверка новых релизов на GitHub…"
+            return L10n.tr("settings.updateState.checking")
         case .upToDate:
-            return "Установлена последняя версия"
+            return L10n.tr("settings.updateState.upToDate")
         case .available(let u):
-            return "Доступна версия \(u.version.description)"
+            return L10n.tr("menubar.updateAvailable", u.version.description)
         case .downloading(let u, let progress):
-            return "Загрузка \(u.version.description): \(Int(progress * 100))%"
+            return L10n.tr("settings.updateState.downloading", u.version.description, Int64(progress * 100))
         case .verifying(let u):
-            return "Проверка подписи и SHA-256 для \(u.version.description)…"
+            return L10n.tr("settings.updateState.verifying", u.version.description)
         case .installing(let u):
-            return "Установка \(u.version.description) и перезапуск…"
+            return L10n.tr("settings.updateState.installing", u.version.description)
         case .failed(let msg):
             return msg
         }
@@ -694,9 +696,9 @@ struct SettingsView: View {
 
     private var finderStatusSubtitle: String {
         switch model.fileProviderStatus {
-        case .enabled: return "Активен и синхронизирован с Finder"
-        case .needsUserApproval: return "Требуется включить в Системных настройках macOS"
-        case .notRegistered: return "Не подключён"
+        case .enabled: return L10n.tr("settings.fpStatus.enabled")
+        case .needsUserApproval: return L10n.tr("settings.fpStatus.approval")
+        case .notRegistered: return L10n.tr("settings.fpStatus.notRegistered")
         }
     }
 
@@ -707,15 +709,15 @@ struct SettingsView: View {
         let cacheFraction = min(1.0, Double(model.storageStats.cachedBytes) / max(1.0, model.maxCacheGB * 1024 * 1024 * 1024))
 
         return SettingsGroup(
-            title: "Кэш и производительность",
-            footer: "Кэш хранит недавно открытые в Finder файлы на SSD для мгновенного доступа. Очистка кэша не удаляет файлы из Telegram."
+            title: L10n.tr("settings.cacheSection"),
+            footer: L10n.tr("settings.cacheFooter")
         ) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("Локальный кэш на SSD")
+                    Text(L10n.tr("settings.localCacheTitle"))
                         .font(.system(size: 13, weight: .medium))
                     Spacer()
-                    Text("\(ByteCountFormatter.string(fromByteCount: model.storageStats.cachedBytes, countStyle: .file)) из \(Int(model.maxCacheGB)) ГБ")
+                    Text(L10n.tr("settings.cacheUsageOfGB", ByteCountFormatter.string(fromByteCount: model.storageStats.cachedBytes, countStyle: .file), Int64(model.maxCacheGB)))
                         .font(.system(size: 12.5))
                         .foregroundStyle(.secondary)
                         .contentTransition(.numericText())
@@ -739,15 +741,15 @@ struct SettingsView: View {
             SettingsRow(
                 icon: "internaldrive.fill",
                 iconColor: .orange,
-                title: "Лимит кэша на SSD",
-                subtitle: "Автоматическая очистка старых копий (LRU)"
+                title: L10n.tr("settings.cacheLimitTitle"),
+                subtitle: L10n.tr("settings.cacheLimitSub")
             ) {
                 HStack(spacing: 10) {
-                    Stepper("\(Int(model.maxCacheGB)) ГБ", value: $bindable.maxCacheGB, in: 1...100, step: 1)
+                    Stepper(L10n.tr("settings.gbValue", Int64(model.maxCacheGB)), value: $bindable.maxCacheGB, in: 1...100, step: 1)
                         .onChange(of: model.maxCacheGB) { _, _ in
                             Task { await model.savePerformanceSettings() }
                         }
-                    Button("Очистить") {
+                    Button(L10n.tr("common.clear")) {
                         Task { await model.clearLocalCache() }
                     }
                     .buttonStyle(.bordered)
@@ -760,8 +762,8 @@ struct SettingsView: View {
             SettingsRow(
                 icon: "arrow.up.arrow.down",
                 iconColor: .indigo,
-                title: "Потоки загрузки",
-                subtitle: "Одновременных частей при передаче"
+                title: L10n.tr("settings.streamsTitle"),
+                subtitle: L10n.tr("settings.streamsSub")
             ) {
                 Stepper("\(model.maxConcurrentChunks)", value: $bindable.maxConcurrentChunks, in: 1...8)
                     .onChange(of: model.maxConcurrentChunks) { _, _ in
@@ -774,8 +776,8 @@ struct SettingsView: View {
             SettingsRow(
                 icon: "square.split.2x2.fill",
                 iconColor: .teal,
-                title: "Размер части файла",
-                subtitle: "Для файлов больше лимита Telegram"
+                title: L10n.tr("settings.chunkSizeTitle"),
+                subtitle: L10n.tr("settings.chunkSizeSub")
             ) {
                 Picker("", selection: $bindable.customChunkLimitGB) {
                     ForEach(chunkPresets, id: \.gb) { preset in
@@ -795,14 +797,14 @@ struct SettingsView: View {
 
     private var encryptionSection: some View {
         SettingsGroup(
-            title: "Сквозное шифрование (E2EE)",
-            footer: "Новые файлы шифруются на MacBook ключом AES-256-GCM до отправки в Telegram. Ключ безопасно хранится в Связке ключей macOS."
+            title: L10n.tr("settings.e2eeSection"),
+            footer: L10n.tr("settings.e2eeFooter")
         ) {
             SettingsRow(
                 icon: "lock.fill",
                 iconColor: .green,
-                title: "Шифрование AES-256-GCM",
-                subtitle: model.isE2EEEnabled ? "Включено для новых загрузок" : "Отключено"
+                title: L10n.tr("settings.e2eeRowTitle"),
+                subtitle: model.isE2EEEnabled ? L10n.tr("settings.e2eeEnabledSub") : L10n.tr("settings.e2eeDisabledSub")
             ) {
                 Toggle("", isOn: Binding(
                     get: { model.isE2EEEnabled },
@@ -817,12 +819,12 @@ struct SettingsView: View {
             SettingsRow(
                 icon: "key.fill",
                 iconColor: .yellow,
-                title: "Ключ восстановления",
-                subtitle: "Для расшифровки файлов на другом MacBook"
+                title: L10n.tr("settings.recoveryKeyTitle"),
+                subtitle: L10n.tr("settings.recoveryKeySub")
             ) {
                 HStack(spacing: 8) {
                     if model.keychain.hasMasterKey() {
-                        Button("Показать (Touch ID)") {
+                        Button(L10n.tr("settings.revealTouchID")) {
                             Task {
                                 let key = await model.revealRecoveryKeyWithTouchID()
                                 withAnimation(.snappy(duration: 0.25)) {
@@ -832,13 +834,13 @@ struct SettingsView: View {
                         }
                         .buttonStyle(.bordered)
                     } else {
-                        Button("Создать ключ") {
+                        Button(L10n.tr("settings.generateKey")) {
                             try? model.setupE2EEKey()
                         }
                         .buttonStyle(.borderedProminent)
                     }
 
-                    Button("Импорт…") {
+                    Button(L10n.tr("settings.importEllipsis")) {
                         showImportKeySheet = true
                     }
                     .buttonStyle(.bordered)
@@ -852,10 +854,10 @@ struct SettingsView: View {
                         .font(.system(size: 11.5, design: .monospaced))
                         .textSelection(.enabled)
                     Spacer()
-                    Button("Копировать") {
+                    Button(L10n.tr("common.copy")) {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(revealedKey, forType: .string)
-                        model.showBanner("Ключ скопирован в буфер обмена")
+                        model.showBanner(L10n.tr("banner.keyCopied"))
                     }
                     .buttonStyle(.bordered)
                 }
@@ -874,17 +876,6 @@ struct SettingsView: View {
                     .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.1 : 0.07), lineWidth: 1)
             )
     }
-
-    private func pluralizedFiles(_ count: Int) -> String {
-        let mod100 = count % 100
-        let mod10 = count % 10
-        if mod100 >= 11 && mod100 <= 14 { return "\(count) файлов" }
-        switch mod10 {
-        case 1: return "\(count) файл"
-        case 2, 3, 4: return "\(count) файла"
-        default: return "\(count) файлов"
-        }
-    }
 }
 
 struct RecoveryKeySheet: View {
@@ -894,9 +885,9 @@ struct RecoveryKeySheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Label("Ключ восстановления шифрования", systemImage: "key.fill")
+            Label(L10n.tr("settings.recoverySheetTitle"), systemImage: "key.fill")
                 .font(.title3.bold())
-            Text("Сохраните этот ключ в надёжном месте. Он потребуется для расшифровки ваших файлов, если вы войдёте на другом Mac.")
+            Text(L10n.tr("settings.recoverySheetDesc"))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -907,14 +898,14 @@ struct RecoveryKeySheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
             HStack {
-                Button(copied ? "Скопировано" : "Скопировать ключ") {
+                Button(copied ? L10n.tr("common.copied") : L10n.tr("settings.copyKey")) {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(recoveryKey, forType: .string)
                     withAnimation { copied = true }
                 }
                 .buttonStyle(.bordered)
                 Spacer()
-                Button("Готово") { onClose() }
+                Button(L10n.tr("common.done")) { onClose() }
                     .buttonStyle(.borderedProminent)
             }
         }
@@ -1035,7 +1026,7 @@ private struct UpdateDetailsSheet: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("Что нового")
+                Text(L10n.tr("settings.whatsNew"))
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.secondary)
                 ScrollView {
@@ -1053,7 +1044,7 @@ private struct UpdateDetailsSheet: View {
             if case .downloading(_, let progress) = model.updateState {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text("Загрузка обновления…")
+                        Text(L10n.tr("settings.updateDownloading"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -1066,21 +1057,21 @@ private struct UpdateDetailsSheet: View {
             } else if case .verifying = model.updateState {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Проверка контрольной суммы SHA-256…")
+                    Text(L10n.tr("settings.updateVerifying"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             } else if case .installing = model.updateState {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Установка и перезапуск Folded Cloud…")
+                    Text(L10n.tr("settings.updateInstalling"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
 
             HStack(spacing: 8) {
-                Button("Пропустить версию") {
+                Button(L10n.tr("settings.skipVersion")) {
                     model.skipAvailableUpdate()
                 }
                 .buttonStyle(.bordered)
@@ -1093,13 +1084,13 @@ private struct UpdateDetailsSheet: View {
 
                 Spacer()
 
-                Button("Позже") {
+                Button(L10n.tr("common.later")) {
                     dismiss()
                 }
                 .buttonStyle(.bordered)
                 .disabled(model.updateState.isBusy)
 
-                Button(update.canAutoInstall ? "Обновить и перезапустить" : "Скачать на GitHub") {
+                Button(update.canAutoInstall ? L10n.tr("settings.updateAndRelaunch") : L10n.tr("settings.downloadOnGitHub")) {
                     Task { await model.installAvailableUpdate() }
                 }
                 .buttonStyle(.borderedProminent)

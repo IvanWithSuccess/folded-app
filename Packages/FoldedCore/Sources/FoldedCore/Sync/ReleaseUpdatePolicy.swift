@@ -199,7 +199,7 @@ public enum ReleaseUpdatePolicy {
             version: remoteVersion,
             tagName: release.tagName,
             title: cleanTitle,
-            releaseNotes: cleanNotes.isEmpty ? "Улучшения стабильности, безопасности и производительности." : cleanNotes,
+            releaseNotes: cleanNotes.isEmpty ? L10n.tr("update.defaultNotes") : cleanNotes,
             releasePageURL: pageURL,
             zipAsset: zipAsset,
             dmgAsset: dmgAsset,

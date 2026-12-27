@@ -12,13 +12,13 @@ public enum CryptoEngineError: Error, LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .invalidMagic: return "Некорректная сигнатура зашифрованного чанка (ожидается FLDE)."
-        case .unsupportedVersion(let v): return "Неподдерживаемая версия формата шифрования: \(v)."
-        case .truncatedHeader: return "Заголовок зашифрованного чанка повреждён."
-        case .truncatedBlock(let idx): return "Блок #\(idx) повреждён или усечён."
-        case .authenticationFailed: return "Ошибка проверки целостности E2EE (неверный ключ или повреждённые данные)."
-        case .invalidRange: return "Запрошенный диапазон байт выходит за пределы чанка."
-        case .invalidSalt: return "Некорректная соль шифрования файла."
+        case .invalidMagic: return L10n.tr("error.crypto.invalidMagic")
+        case .unsupportedVersion(let v): return L10n.tr("error.crypto.unsupportedVersion", Int64(v))
+        case .truncatedHeader: return L10n.tr("error.crypto.truncatedHeader")
+        case .truncatedBlock(let idx): return L10n.tr("error.crypto.truncatedBlock", Int64(clamping: idx))
+        case .authenticationFailed: return L10n.tr("error.crypto.authFailed")
+        case .invalidRange: return L10n.tr("error.crypto.invalidRange")
+        case .invalidSalt: return L10n.tr("error.crypto.invalidSalt")
         }
     }
 }

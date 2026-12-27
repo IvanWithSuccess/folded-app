@@ -4,8 +4,8 @@ public struct AppPaths: Sendable {
     public static let defaultBundleID = "com.folded.cloud"
     public static let fileProviderDomainID = "com.folded.cloud.main"
     public static let fileProviderDisplayName = "Folded Cloud"
-    public static let hostDisconnectedReason = "Синхронизацию этих файлов можно выполнять, только если запущен Folded Cloud."
-    public static let authRequiredDisconnectReason = "Войдите в аккаунт Telegram в приложении Folded Cloud, чтобы синхронизировать файлы."
+    public static var hostDisconnectedReason: String { L10n.tr("fp.disconnected.hostClosed") }
+    public static var authRequiredDisconnectReason: String { L10n.tr("fp.disconnected.authRequired") }
 
     public let rootDirectory: URL
     public let databaseURL: URL

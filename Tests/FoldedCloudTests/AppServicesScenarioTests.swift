@@ -266,7 +266,8 @@ struct AppServicesScenarioTests {
         // Canonical path has v3, AND sibling conflict copy preserves Mac #1's exact bytes (ZERO data loss!)
         #expect(try Data(contentsOf: localSpecURL) == v3Bytes)
         let docsContents = try FileManager.default.contentsOfDirectory(atPath: macFolder.appendingPathComponent("Docs").path)
-        let conflictFile = try #require(docsContents.first { $0.contains("конфликт") })
+        let conflictWord = L10n.tr("filename.conflictWord")
+        let conflictFile = try #require(docsContents.first { $0.contains(conflictWord) })
         let conflictData = try Data(contentsOf: macFolder.appendingPathComponent("Docs").appendingPathComponent(conflictFile))
         #expect(conflictData == mac1Edit)
 

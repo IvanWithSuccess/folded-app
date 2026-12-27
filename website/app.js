@@ -1,5 +1,125 @@
 (() => {
   const REPO = "IvanWithSuccess/folded-app";
+  const STORAGE_KEY = "folded-site-lang";
+
+  // 0. Language Switching (English default, Russian optional)
+  const i18n = window.FOLDED_I18N || { en: {}, ru: {} };
+  const originalEn = {
+    title: document.title,
+    description: document.querySelector('meta[name="description"]')?.getAttribute("content") || "",
+    text: new Map(),
+    html: new Map(),
+    placeholder: new Map(),
+    aria: new Map(),
+    caption: new Map(),
+    alt: new Map()
+  };
+
+  for (const el of document.querySelectorAll("[data-i18n]")) {
+    originalEn.text.set(el.dataset.i18n, el.textContent);
+  }
+  for (const el of document.querySelectorAll("[data-i18n-html]")) {
+    originalEn.html.set(el.dataset.i18nHtml, el.innerHTML);
+  }
+  for (const el of document.querySelectorAll("[data-i18n-placeholder]")) {
+    originalEn.placeholder.set(el.dataset.i18nPlaceholder, el.getAttribute("placeholder") || "");
+  }
+  for (const el of document.querySelectorAll("[data-i18n-aria]")) {
+    originalEn.aria.set(el.dataset.i18nAria, el.getAttribute("aria-label") || "");
+  }
+  for (const el of document.querySelectorAll("[data-i18n-caption]")) {
+    originalEn.caption.set(el.dataset.i18nCaption, el.dataset.caption || "");
+  }
+  for (const el of document.querySelectorAll("[data-i18n-alt]")) {
+    originalEn.alt.set(el.dataset.i18nAlt, el.getAttribute("alt") || "");
+  }
+
+  let currentLang = "en";
+
+  function resolveInitialLanguage() {
+    const params = new URLSearchParams(window.location.search);
+    const q = params.get("lang");
+    if (q === "ru" || q === "en") return q;
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved === "ru" || saved === "en") return saved;
+    } catch {
+      // Ignore storage access errors in private browsing
+    }
+    return "en";
+  }
+
+  function t(key, fallback) {
+    if (currentLang === "ru" && i18n.ru && Object.prototype.hasOwnProperty.call(i18n.ru, key)) {
+      return i18n.ru[key];
+    }
+    if (originalEn.text.has(key)) return originalEn.text.get(key);
+    return fallback;
+  }
+
+  function applyLanguage(lang, persist = false) {
+    currentLang = lang === "ru" ? "ru" : "en";
+    const dict = currentLang === "ru" ? (i18n.ru || {}) : null;
+
+    document.documentElement.lang = currentLang;
+    document.title = (dict && dict["meta.title"]) || originalEn.title;
+    const metaDesc = document.querySelector('meta[name="description"]');
+    if (metaDesc) {
+      metaDesc.setAttribute("content", (dict && dict["meta.description"]) || originalEn.description);
+    }
+
+    for (const el of document.querySelectorAll("[data-i18n]")) {
+      const key = el.dataset.i18n;
+      el.textContent = (dict && dict[key]) || originalEn.text.get(key) || el.textContent;
+    }
+    for (const el of document.querySelectorAll("[data-i18n-html]")) {
+      const key = el.dataset.i18nHtml;
+      el.innerHTML = (dict && dict[key]) || originalEn.html.get(key) || el.innerHTML;
+    }
+    for (const el of document.querySelectorAll("[data-i18n-placeholder]")) {
+      const key = el.dataset.i18nPlaceholder;
+      el.setAttribute("placeholder", (dict && dict[key]) || originalEn.placeholder.get(key) || "");
+    }
+    for (const el of document.querySelectorAll("[data-i18n-aria]")) {
+      const key = el.dataset.i18nAria;
+      el.setAttribute("aria-label", (dict && dict[key]) || originalEn.aria.get(key) || "");
+    }
+    for (const el of document.querySelectorAll("[data-i18n-caption]")) {
+      const key = el.dataset.i18nCaption;
+      el.dataset.caption = (dict && dict[key]) || originalEn.caption.get(key) || "";
+    }
+    for (const el of document.querySelectorAll("[data-i18n-alt]")) {
+      const key = el.dataset.i18nAlt;
+      el.setAttribute("alt", (dict && dict[key]) || originalEn.alt.get(key) || "");
+    }
+
+    for (const btn of document.querySelectorAll(".lang-btn")) {
+      btn.setAttribute("aria-pressed", String(btn.dataset.lang === currentLang));
+    }
+
+    if (typeof window.__foldedSyncFaqToggle === "function") {
+      window.__foldedSyncFaqToggle();
+    }
+
+    if (persist) {
+      try {
+        localStorage.setItem(STORAGE_KEY, currentLang);
+      } catch {
+        // Ignore storage errors
+      }
+      const url = new URL(window.location.href);
+      if (currentLang === "en") {
+        url.searchParams.delete("lang");
+      } else {
+        url.searchParams.set("lang", currentLang);
+      }
+      history.replaceState(null, "", url.toString());
+    }
+  }
+
+  for (const btn of document.querySelectorAll(".lang-btn")) {
+    btn.addEventListener("click", () => applyLanguage(btn.dataset.lang, true));
+  }
 
   // 1. Fetch latest GitHub Release tag & direct DMG download link (graceful fallback to /releases/latest)
   async function hydrateLatestRelease() {
@@ -131,8 +251,11 @@
     const syncToggleLabel = () => {
       const allOpen = faqItems.every(d => d.open);
       toggleAllBtn.setAttribute("aria-expanded", String(allOpen));
-      toggleAllBtn.textContent = allOpen ? "Свернуть все" : "Раскрыть все";
+      toggleAllBtn.textContent = allOpen
+        ? t("faq.collapseAll", "Collapse all")
+        : t("faq.expandAll", "Expand all");
     };
+    window.__foldedSyncFaqToggle = syncToggleLabel;
 
     toggleAllBtn.addEventListener("click", () => {
       const expand = toggleAllBtn.getAttribute("aria-expanded") !== "true";
@@ -148,5 +271,7 @@
       }
     }, { capture: true });
   }
-})();
 
+  // Apply initial language (English by default, or ?lang=ru / saved preference)
+  applyLanguage(resolveInitialLanguage(), false);
+})();

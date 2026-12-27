@@ -182,7 +182,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                     self.triggerHostOfflineDisconnect()
                 }
                 if case IPCError.remoteError(let msg) = error,
-                   msg.localizedCaseInsensitiveContains("cancel") || msg.localizedCaseInsensitiveContains("отмен") {
+                   msg == L10n.tr("error.cancelled") || msg.localizedCaseInsensitiveContains("cancel") || msg.localizedCaseInsensitiveContains("отмен") {
                     completionBox.value(nil, nil, NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
                 } else {
                     completionBox.value(nil, nil, NSFileProviderError(.serverUnreachable))
@@ -293,7 +293,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 completionBox.value(nil, [], false, NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
             } catch {
                 if case IPCError.remoteError(let msg) = error,
-                   msg.localizedCaseInsensitiveContains("cancel") || msg.localizedCaseInsensitiveContains("отмен") {
+                   msg == L10n.tr("error.cancelled") || msg.localizedCaseInsensitiveContains("cancel") || msg.localizedCaseInsensitiveContains("отмен") {
                     completionBox.value(nil, [], false, NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
                 } else {
                     completionBox.value(nil, [], false, NSFileProviderError(.serverUnreachable))
@@ -407,7 +407,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 completionBox.value(nil, [], false, NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
             } catch {
                 if case IPCError.remoteError(let msg) = error,
-                   msg.localizedCaseInsensitiveContains("cancel") || msg.localizedCaseInsensitiveContains("отмен") {
+                   msg == L10n.tr("error.cancelled") || msg.localizedCaseInsensitiveContains("cancel") || msg.localizedCaseInsensitiveContains("отмен") {
                     completionBox.value(nil, [], false, NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
                 } else {
                     completionBox.value(nil, [], false, NSFileProviderError(.serverUnreachable))

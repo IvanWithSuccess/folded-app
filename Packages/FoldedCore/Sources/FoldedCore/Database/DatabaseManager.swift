@@ -1008,8 +1008,9 @@ public final class DatabaseManager: Sendable {
         let ns = baseName as NSString
         let stem = ns.deletingPathExtension
         let ext = ns.pathExtension
+        let copyWord = L10n.tr("filename.copyWord")
         let suffix: (Int) -> String = { idx in
-            let tag = idx == 1 ? " (копия)" : " (копия \(idx))"
+            let tag = idx == 1 ? " (\(copyWord))" : " (\(copyWord) \(idx))"
             return ext.isEmpty ? "\(stem)\(tag)" : "\(stem)\(tag).\(ext)"
         }
         var n = 1
@@ -1032,9 +1033,10 @@ public final class DatabaseManager: Sendable {
             ))
         }
         if !existingNames.contains(baseName) { return baseName }
+        let copyWord = L10n.tr("filename.copyWord")
         var n = 1
         while true {
-            let candidate = n == 1 ? "\(baseName) (копия)" : "\(baseName) (копия \(n))"
+            let candidate = n == 1 ? "\(baseName) (\(copyWord))" : "\(baseName) (\(copyWord) \(n))"
             if !existingNames.contains(candidate) { return candidate }
             n += 1
         }

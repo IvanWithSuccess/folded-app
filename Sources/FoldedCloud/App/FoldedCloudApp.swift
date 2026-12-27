@@ -1,4 +1,5 @@
 import AppKit
+import FoldedCore
 import SwiftUI
 @preconcurrency import UserNotifications
 
@@ -162,19 +163,19 @@ struct FoldedCloudApp: App {
         .windowResizability(.contentSize)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("Открыть диск в Finder") {
+                Button(L10n.tr("menu.openDrive")) {
                     Task { await model.revealInFinder() }
                 }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
 
-                Button("Синхронизировать с Telegram") {
+                Button(L10n.tr("menu.syncTelegram")) {
                     Task { await model.syncNow() }
                 }
                 .keyboardShortcut("r", modifiers: .command)
 
                 Divider()
 
-                Button("Проверить обновления…") {
+                Button(L10n.tr("menu.checkUpdates")) {
                     Task { await model.checkForUpdates(manual: true) }
                 }
             }
