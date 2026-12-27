@@ -283,6 +283,70 @@
     }, { capture: true });
   }
 
+  // 6. Dedicated Step-by-Step Guide: Instant Search & Scrollspy TOC (guide.html)
+  const tutorialSearch = document.getElementById("tutorial-search");
+  const chapters = Array.from(document.querySelectorAll(".chapter-section"));
+  const tutorialEmpty = document.getElementById("tutorial-empty");
+
+  if (tutorialSearch && chapters.length) {
+    tutorialSearch.addEventListener("input", () => {
+      const q = tutorialSearch.value.trim().toLowerCase();
+      let visibleChapters = 0;
+
+      for (const ch of chapters) {
+        const cards = Array.from(ch.querySelectorAll(".step-card"));
+        const chapterHeadText = (ch.querySelector(".chapter-head")?.textContent || "").toLowerCase();
+        const headMatches = q && chapterHeadText.includes(q);
+        let visibleCards = 0;
+
+        for (const card of cards) {
+          const match = !q || headMatches || card.textContent.toLowerCase().includes(q);
+          card.classList.toggle("is-hidden", !match);
+          if (match) visibleCards++;
+        }
+
+        const showChapter = !q || visibleCards > 0;
+        ch.classList.toggle("is-hidden", !showChapter);
+        if (showChapter) visibleChapters++;
+      }
+
+      if (tutorialEmpty) {
+        tutorialEmpty.classList.toggle("is-visible", visibleChapters === 0);
+      }
+    });
+  }
+
+  const tocLinks = Array.from(document.querySelectorAll(".guide-toc-nav a[href^='#']"));
+  if (tocLinks.length && chapters.length) {
+    if (typeof CSS !== "undefined" && CSS.supports && CSS.supports("scroll-target-group: auto")) {
+      const syncAriaCurrent = () => {
+        const active = document.querySelector(".guide-toc-nav a:target-current");
+        for (const link of tocLinks) {
+          link.setAttribute("aria-current", link === active ? "true" : "false");
+        }
+      };
+      syncAriaCurrent();
+      document.addEventListener("scrollend", syncAriaCurrent);
+    } else if ("IntersectionObserver" in window) {
+      const setActive = (id) => {
+        for (const link of tocLinks) {
+          const isActive = link.getAttribute("href") === `#${id}`;
+          link.classList.toggle("target-current", isActive);
+          link.setAttribute("aria-current", isActive ? "true" : "false");
+        }
+      };
+      setActive(chapters[0].id);
+      const observer = new IntersectionObserver((entries) => {
+        const visible = entries.filter(e => e.isIntersecting);
+        if (visible.length) {
+          visible.sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+          setActive(visible[0].target.id);
+        }
+      }, { rootMargin: "-18% 0px -62% 0px", threshold: 0 });
+      for (const ch of chapters) observer.observe(ch);
+    }
+  }
+
   // Apply initial language (English by default, or ?lang=ru / saved preference)
   applyLanguage(resolveInitialLanguage(), false);
 })();

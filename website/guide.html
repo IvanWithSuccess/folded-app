@@ -1,0 +1,670 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Complete Beginner's Guide — Folded Cloud for macOS</title>
+  <meta name="description" content="Step-by-step manual for Folded Cloud on macOS: from downloading the DMG and signing in to Telegram, to Finder drive basics, two-way mirrors, version history, Touch ID encryption, and power-user tips." />
+  <link rel="icon" type="image/png" href="assets/logo.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="guide-page">
+  <!-- Sticky Apple-style Header -->
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="index.html">
+        <img src="assets/logo.png" alt="Folded Cloud" width="28" height="28" />
+        <span>Folded Cloud</span>
+      </a>
+
+      <nav aria-label="Primary navigation" data-i18n-aria="nav.aria">
+        <ul class="nav-links">
+          <li><a href="index.html" data-i18n="g.nav.home">Overview</a></li>
+          <li><a href="guide.html" aria-current="page" data-i18n="g.nav.tutorial">Step-by-Step Guide</a></li>
+          <li><a href="index.html#guide" data-i18n="g.nav.buttons">Button Map</a></li>
+          <li><a href="index.html#troubleshooting" data-i18n="g.nav.faq">Troubleshooting</a></li>
+        </ul>
+      </nav>
+
+      <div class="nav-actions">
+        <div class="lang-switch" role="group" aria-label="Website language" data-i18n-aria="nav.langAria">
+          <button type="button" class="lang-btn" data-lang="en" aria-pressed="true">EN</button>
+          <button type="button" class="lang-btn" data-lang="ru" aria-pressed="false">RU</button>
+        </div>
+        <a class="btn btn-secondary btn-sm" href="https://github.com/IvanWithSuccess/folded-app" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-primary btn-sm" data-download-dmg href="https://github.com/IvanWithSuccess/folded-app/releases/latest" data-i18n="g.nav.download">Download</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Guide Hero -->
+    <section class="guide-hero">
+      <div class="container">
+        <div class="guide-breadcrumb">
+          <a href="index.html" data-i18n="g.crumb.home">Folded Cloud</a>
+          <span aria-hidden="true">/</span>
+          <span data-i18n="g.crumb.here">Complete Step-by-Step Guide</span>
+        </div>
+
+        <span class="eyebrow" data-i18n="g.hero.eyebrow">Zero to Power User · 10 Chapters</span>
+        <h1 data-i18n="g.hero.title">How to Use Folded Cloud — From Scratch</h1>
+        <p class="guide-hero-sub" data-i18n="g.hero.sub">
+          Every button, every click, and every hidden feature explained in plain language. Start from Chapter 1 if you have never installed Folded Cloud before, or jump straight to Mirrors, Version History, or Encryption below.
+        </p>
+
+        <div class="guide-hero-tools">
+          <div class="search-wrap guide-search-wrap">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <circle cx="9" cy="9" r="6"></circle>
+              <path d="M13.5 13.5L17.5 17.5" stroke-linecap="round"></path>
+            </svg>
+            <input
+              id="tutorial-search"
+              class="search-input"
+              type="search"
+              placeholder="Search any step, button, or feature (e.g. Gatekeeper, Touch ID, Remove Download, v1)…"
+              data-i18n-placeholder="g.search.placeholder"
+              aria-label="Search the step-by-step guide"
+              data-i18n-aria="g.search.aria"
+            />
+          </div>
+
+          <div class="level-pills" role="navigation" aria-label="Skill level shortcuts" data-i18n-aria="g.levels.aria">
+            <a class="level-pill level-beginner" href="#ch-1" data-i18n="g.levels.beginner">Beginner (Ch. 1–5)</a>
+            <a class="level-pill level-daily" href="#ch-6" data-i18n="g.levels.daily">Everyday Pro (Ch. 6–8)</a>
+            <a class="level-pill level-power" href="#ch-9" data-i18n="g.levels.power">Power User (Ch. 9–10)</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Two-Column Documentation Shell -->
+    <div class="container guide-layout">
+      <!-- Sticky Sidebar TOC -->
+      <aside class="guide-sidebar" aria-label="Guide chapters" data-i18n-aria="g.toc.aria">
+        <div class="guide-toc-card">
+          <div class="guide-toc-title" data-i18n="g.toc.title">On This Page</div>
+          <nav class="guide-toc-nav" aria-label="Table of contents" data-i18n-aria="g.toc.aria">
+            <a href="#ch-1"><span class="toc-num">01</span><span data-i18n="g.toc.1">Before You Start &amp; Install</span></a>
+            <a href="#ch-2"><span class="toc-num">02</span><span data-i18n="g.toc.2">Sign In to Telegram</span></a>
+            <a href="#ch-3"><span class="toc-num">03</span><span data-i18n="g.toc.3">Choose Storage Hub</span></a>
+            <a href="#ch-4"><span class="toc-num">04</span><span data-i18n="g.toc.4">Enable Finder Drive</span></a>
+            <a href="#ch-5"><span class="toc-num">05</span><span data-i18n="g.toc.5">Everyday Work in Finder</span></a>
+            <a href="#ch-6"><span class="toc-num">06</span><span data-i18n="g.toc.6">Menu Bar &amp; Transfers</span></a>
+            <a href="#ch-7"><span class="toc-num">07</span><span data-i18n="g.toc.7">Folder Mirrors &amp; Multi-Mac</span></a>
+            <a href="#ch-8"><span class="toc-num">08</span><span data-i18n="g.toc.8">File Version History</span></a>
+            <a href="#ch-9"><span class="toc-num">09</span><span data-i18n="g.toc.9">Encryption, Touch ID &amp; Privacy</span></a>
+            <a href="#ch-10"><span class="toc-num">10</span><span data-i18n="g.toc.10">Cache, Updates &amp; Power Tips</span></a>
+          </nav>
+
+          <div class="guide-toc-footer">
+            <a class="btn btn-primary btn-sm" style="width:100%" data-download-dmg href="https://github.com/IvanWithSuccess/folded-app/releases/latest">
+              <span data-i18n="g.toc.download">Download </span><span data-release-tag>v2.0.3</span>
+            </a>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Main Chapters Stream -->
+      <div class="guide-content">
+        <p id="tutorial-empty" class="empty-search" data-i18n="g.search.empty">No steps matched your search. Try a simpler word like "Finder", "mirror", "key", or "DMG".</p>
+
+        <!-- ===============================================================
+             CHAPTER 1: BEFORE YOU START & INSTALLATION
+             =============================================================== -->
+        <section id="ch-1" class="chapter-section" tabindex="-1">
+          <div class="chapter-head">
+            <span class="chapter-badge level-beginner" data-i18n="g.ch1.badge">Chapter 1 · Beginner</span>
+            <h2 data-i18n="g.ch1.title">Before You Start &amp; Installing Folded Cloud</h2>
+            <p data-i18n="g.ch1.intro">Total time: about 2 minutes. No Terminal commands or paid accounts required — just a Mac with Apple Silicon and a regular Telegram account.</p>
+          </div>
+
+          <ol class="step-list">
+            <li class="step-card">
+              <div class="step-num">1</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch1.s1.t">Check that your Mac is supported (Apple Silicon + macOS 14+)</h3>
+                <p data-i18n-html="g.ch1.s1.d">Click the <strong>Apple logo ()</strong> in the very top-left corner of your screen → click <strong>About This Mac</strong>. Check two lines: <strong>Chip</strong> must say <code>Apple M1</code>, <code>M2</code>, <code>M3</code>, or <code>M4</code> (Intel Macs are not supported), and <strong>macOS</strong> must be <code>14.0 Sonoma</code> or newer.</p>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">2</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch1.s2.t">Download the installer (.dmg)</h3>
+                <p data-i18n-html="g.ch1.s2.d">Click the blue <strong>Download</strong> button in the top-right corner of this page (or visit <a href="https://github.com/IvanWithSuccess/folded-app/releases/latest" target="_blank" rel="noopener">GitHub Releases</a>) to save <code>FoldedCloud-x.x.x-macos-arm64.dmg</code> into your <strong>Downloads</strong> folder.</p>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">3</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch1.s3.t">Move Folded Cloud into Applications</h3>
+                <p data-i18n-html="g.ch1.s3.d">Double-click the downloaded <code>.dmg</code> file. A Finder window opens showing <strong>Folded Cloud.app</strong> and an arrow to <strong>Applications</strong>. Drag the Folded Cloud icon onto <strong>Applications</strong>, wait 2 seconds for copying to finish, then eject the DMG volume.</p>
+                <div class="note-box note-warn" data-i18n-html="g.ch1.s3.w"><strong>Do not launch the app directly from the DMG!</strong> Always open it from <code>/Applications</code> — otherwise macOS cannot register the Finder drive extension or install automatic updates.</div>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">4</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch1.s4.t">First launch (macOS Gatekeeper warning)</h3>
+                <p data-i18n-html="g.ch1.s4.d">Open <strong>Applications</strong> and double-click <strong>Folded Cloud</strong>. Because public GitHub builds are currently ad-hoc signed (open-source without a paid Apple notarization certificate), macOS may show <em>"Apple could not verify Folded Cloud"</em>. That is normal:</p>
+                <ul class="mini-steps">
+                  <li data-i18n-html="g.ch1.s4.l1">Click <strong>Done</strong> on the warning dialog.</li>
+                  <li data-i18n-html="g.ch1.s4.l2">Open <strong>System Settings → Privacy &amp; Security</strong> and scroll to the bottom.</li>
+                  <li data-i18n-html="g.ch1.s4.l3">Find the line mentioning <em>Folded Cloud was blocked</em> and click <strong>Open Anyway</strong>.</li>
+                  <li data-i18n-html="g.ch1.s4.l4">Confirm with Touch ID or your Mac password. You only ever have to do this once!</li>
+                </ul>
+              </div>
+            </li>
+          </ol>
+        </section>
+
+        <!-- ===============================================================
+             CHAPTER 2: SIGNING IN TO TELEGRAM
+             =============================================================== -->
+        <section id="ch-2" class="chapter-section" tabindex="-1">
+          <div class="chapter-head">
+            <span class="chapter-badge level-beginner" data-i18n="g.ch2.badge">Chapter 2 · Beginner</span>
+            <h2 data-i18n="g.ch2.title">Signing In to Your Telegram Account</h2>
+            <p data-i18n="g.ch2.intro">Folded Cloud connects directly to Telegram servers via the official TDLib library — no intermediate servers, no bots, and no external cloud accounts.</p>
+          </div>
+
+          <figure class="guide-figure">
+            <button type="button" class="screen-shot-btn" data-caption="Sign-in window: QR Code and Phone tabs" data-i18n-caption="s1.caption">
+              <img src="assets/screenshots/01-auth-login.png" alt="Folded Cloud sign-in window with QR code and phone tabs" data-i18n-alt="s1.alt" loading="lazy" />
+              <span class="zoom-hint" data-i18n="guide.zoom">Zoom</span>
+            </button>
+          </figure>
+
+          <ol class="step-list">
+            <li class="step-card">
+              <div class="step-num">1</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch2.s1.t">Fastest way: Sign in with QR Code</h3>
+                <p data-i18n-html="g.ch2.s1.d">Make sure the <strong>QR Code</strong> tab (1) is selected. Pick up your phone, open <strong>Telegram</strong>, tap <strong>Settings → Devices → Link Desktop Device</strong>, and point your camera at the QR code (3) on your Mac screen.</p>
+                <div class="note-box note-tip" data-i18n-html="g.ch2.s1.tip"><strong>Wait 2–5 seconds after scanning:</strong> Folded Cloud will replace the QR code with a smooth <em>"Sign-in confirmed — loading profile…"</em> spinner while TDLib finishes handshaking with Telegram.</div>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">2</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch2.s2.t">Alternative way: Sign in with Phone Number</h3>
+                <p data-i18n-html="g.ch2.s2.d">Click the <strong>Phone</strong> tab (2), type your phone number in full international format (for example <code>+1 555 123 4567</code> or <code>+380…</code>), and click <strong>Continue</strong>. Telegram will send a 5-digit login code to your active Telegram app — enter it and click <strong>Confirm</strong>.</p>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">3</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch2.s3.t">If you have Two-Step Verification (2FA) enabled</h3>
+                <p data-i18n-html="g.ch2.s3.d">Folded Cloud will automatically show a password field (with your Telegram password hint underneath). Enter your Telegram cloud password and press <kbd>Return</kbd> or click <strong>Sign In</strong>.</p>
+              </div>
+            </li>
+          </ol>
+        </section>
+
+        <!-- ===============================================================
+             CHAPTER 3: STORAGE HUB & FIRST-RUN WIZARD
+             =============================================================== -->
+        <section id="ch-3" class="chapter-section" tabindex="-1">
+          <div class="chapter-head">
+            <span class="chapter-badge level-beginner" data-i18n="g.ch3.badge">Chapter 3 · Beginner</span>
+            <h2 data-i18n="g.ch3.title">Choosing Where Your Files Live (Storage Hub)</h2>
+            <p data-i18n="g.ch3.intro">Right after signing in for the first time, the Storage Setup wizard asks two simple questions: where in Telegram to keep your files, and whether to encrypt them.</p>
+          </div>
+
+          <figure class="guide-figure">
+            <button type="button" class="screen-shot-btn" data-caption="First-run storage hub and E2EE setup wizard" data-i18n-caption="s2.caption">
+              <img src="assets/screenshots/02-onboarding-storage.png" alt="First-run storage setup wizard" data-i18n-alt="s2.alt" loading="lazy" />
+              <span class="zoom-hint" data-i18n="guide.zoom">Zoom</span>
+            </button>
+          </figure>
+
+          <ol class="step-list">
+            <li class="step-card">
+              <div class="step-num">1</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch3.s1.t">Pick your Telegram Storage Hub</h3>
+                <ul class="mini-steps">
+                  <li data-i18n-html="g.ch3.s1.o1"><strong>New private channel (Recommended, #1):</strong> Type any name (e.g. <code>Folded Cloud Storage</code>). Folded Cloud creates a brand-new, private, invite-free channel visible only to you — keeping your Saved Messages clutter-free.</li>
+                  <li data-i18n-html="g.ch3.s1.o2"><strong>Saved Messages:</strong> Uses your personal Saved Messages chat. Great if you want files forwarded from your phone to appear automatically inside Finder!</li>
+                  <li data-i18n-html="g.ch3.s1.o3"><strong>Existing private channel (#2):</strong> Connect a private storage channel you already created on another Mac. For your safety, Folded Cloud <em>only</em> lists channels you created that have <strong>no public link</strong>, <strong>no discussion group</strong>, and <strong>1 member (only you)</strong>.</li>
+                </ul>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">2</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch3.s2.t">Decide on End-to-End Encryption (E2EE)</h3>
+                <p data-i18n-html="g.ch3.s2.d">Toggle <strong>Enable AES-256-GCM end-to-end encryption</strong> (#3) ON if you want every uploaded file scrambled locally on your Mac before it ever leaves for Telegram. Leave the custom passphrase switch OFF to let macOS Keychain generate a 256-bit key automatically (recommended for beginners). You can also enable or disable E2EE later in <strong>Settings → Encryption</strong>.</p>
+                <div class="note-box note-tip" data-i18n-html="g.ch3.s2.tip"><strong>Trade-off to know:</strong> Encrypted files are 100% unreadable to Telegram, so Telegram cannot generate cloud preview thumbnails for them. Unencrypted files get instant lightweight thumbnails in Finder before you download them.</div>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">3</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch3.s3.t">Click Continue</h3>
+                <p data-i18n-html="g.ch3.s3.d">Click the blue <strong>Continue</strong> button (#4). Folded Cloud automatically downloads any existing manifest or files from that chat (including seamlessly migrating files uploaded in Folded v1!). Once chosen, the storage hub stays locked to this session so files from different chats never mix — to switch hubs later, simply click <strong>Sign Out</strong> and sign back in.</p>
+              </div>
+            </li>
+          </ol>
+        </section>
+
+        <!-- ===============================================================
+             CHAPTER 4: ENABLING THE FINDER DRIVE
+             =============================================================== -->
+        <section id="ch-4" class="chapter-section" tabindex="-1">
+          <div class="chapter-head">
+            <span class="chapter-badge level-beginner" data-i18n="g.ch4.badge">Chapter 4 · Beginner</span>
+            <h2 data-i18n="g.ch4.title">Enabling the Virtual Drive in Finder</h2>
+            <p data-i18n="g.ch4.intro">macOS requires a one-time permission toggle so Finder can mount Folded Cloud under Locations next to iCloud Drive.</p>
+          </div>
+
+          <ol class="step-list">
+            <li class="step-card">
+              <div class="step-num">1</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch4.s1.t">Open File Providers in System Settings</h3>
+                <p data-i18n-html="g.ch4.s1.d">If Folded Cloud displays an orange banner at the top of Settings, click <strong>Enable…</strong>. Or open it manually: <strong>System Settings → General → Login Items &amp; Extensions → File Providers</strong> (click the <code>i</code> info button next to <em>File Providers</em>).</p>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">2</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch4.s2.t">Turn ON Folded Cloud</h3>
+                <p data-i18n-html="g.ch4.s2.d">Flip the switch next to <strong>Folded Cloud</strong> to <strong>ON</strong>, then click <strong>Done</strong>. Return to Folded Cloud and click <strong>Check</strong> — the status changes to green: <em>Active and synced with Finder</em>.</p>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">3</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch4.s3.t">Open your new cloud drive</h3>
+                <p data-i18n-html="g.ch4.s3.d">Click the blue <strong>Finder</strong> button in the top-right corner of Folded Cloud (or press <kbd>⇧</kbd><kbd>⌘</kbd><kbd>F</kbd>). Finder opens straight into <strong>Locations → Folded Cloud</strong>. If the folder appears empty right after first setup, click <strong>Reconnect</strong> in <strong>Settings → General</strong>.</p>
+              </div>
+            </li>
+          </ol>
+        </section>
+
+        <!-- ===============================================================
+             CHAPTER 5: EVERYDAY WORK IN FINDER
+             =============================================================== -->
+        <section id="ch-5" class="chapter-section" tabindex="-1">
+          <div class="chapter-head">
+            <span class="chapter-badge level-beginner" data-i18n="g.ch5.badge">Chapter 5 · Beginner</span>
+            <h2 data-i18n="g.ch5.title">Everyday Work in Finder (Click by Click)</h2>
+            <p data-i18n="g.ch5.intro">You can close the Folded Cloud Settings window now — everything below happens directly inside normal macOS Finder, just like iCloud Drive.</p>
+          </div>
+
+          <figure class="guide-figure">
+            <button type="button" class="screen-shot-btn" data-caption="Folded Cloud virtual drive inside Finder" data-i18n-caption="s3.caption">
+              <img src="assets/screenshots/03-finder-disk.png" alt="Folded Cloud virtual drive in Finder" data-i18n-alt="s3.alt" loading="lazy" />
+              <span class="zoom-hint" data-i18n="guide.zoom">Zoom</span>
+            </button>
+          </figure>
+
+          <ol class="step-list">
+            <li class="step-card">
+              <div class="step-num">1</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch5.s1.t">Upload files &amp; huge archives</h3>
+                <p data-i18n-html="g.ch5.s1.d">Drag and drop any file or folder into <strong>Folded Cloud</strong>, or copy (<kbd>⌘</kbd><kbd>C</kbd>) and paste (<kbd>⌘</kbd><kbd>V</kbd>). Even a 15 GB video or archive works seamlessly — Folded Cloud automatically splits it into 1.9 GB (or 3.9 GB on Telegram Premium) chunks in the background and reassembles it when you open it.</p>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">2</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch5.s2.t">Organize folders, rename &amp; move</h3>
+                <p data-i18n-html="g.ch5.s2.d">Press <kbd>⇧</kbd><kbd>⌘</kbd><kbd>N</kbd> to create a folder, press <kbd>Return</kbd> to rename any file or folder, or drag items between folders. Every structure change is saved to your encrypted/compressed Telegram manifest automatically.</p>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">3</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch5.s3.t">Download on demand &amp; Quick Look</h3>
+                <p data-i18n-html="g.ch5.s3.d">Files with a small cloud icon (#3) take <strong>0 bytes</strong> on your Mac SSD. Double-click any file (or click it and press <kbd>Space</kbd> for Quick Look) to download and open it instantly. Downloaded copies are kept in your local cache so reopening is instantaneous.</p>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">4</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch5.s4.t">Free up Mac SSD space ("Remove Download")</h3>
+                <p data-i18n-html="g.ch5.s4.d">To remove the local copy from your Mac while keeping the file safely stored in Telegram: right-click the file (or folder) in Finder → click <strong>Remove Download</strong>. The cloud icon reappears and SSD space is freed immediately.</p>
+                <div class="note-box note-tip" data-i18n-html="g.ch5.s4.tip"><strong>macOS Finder Tip ("Resource busy"):</strong> If you use Finder's <strong>Column View</strong> (<kbd>⌘</kbd><kbd>3</kbd>) with the right-hand Preview Pane turned on, macOS QuickLook opens the file while you right-click it and may say <em>"Resource busy"</em>. Simply switch to <strong>List View</strong> (<kbd>⌘</kbd><kbd>2</kbd>) or hide the Preview Pane (<kbd>⇧</kbd><kbd>⌘</kbd><kbd>P</kbd>) — Remove Download will succeed immediately!</div>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">5</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch5.s5.t">Deleting &amp; restoring via macOS Trash</h3>
+                <p data-i18n-html="g.ch5.s5.d">Press <kbd>⌘</kbd><kbd>⌫</kbd> (or right-click → <strong>Move to Trash</strong>) to soft-delete a file or folder. Changed your mind? Open <strong>Finder Trash</strong>, right-click the item, and choose <strong>Put Back</strong>. Only when you <strong>Empty Trash</strong> is the item permanently removed from Folded Cloud.</p>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">6</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch5.s6.t">Understanding the offline banner</h3>
+                <p data-i18n-html="g.ch5.s6.d">If you quit Folded Cloud, Finder displays <em>"These files can only sync while Folded Cloud is running"</em> (#4) at the top of the folder — exactly like Google Drive. Just launch Folded Cloud again and the banner disappears automatically within a second.</p>
+              </div>
+            </li>
+          </ol>
+        </section>
+
+        <!-- ===============================================================
+             CHAPTER 6: MENU BAR AGENT & LIVE TRANSFERS
+             =============================================================== -->
+        <section id="ch-6" class="chapter-section" tabindex="-1">
+          <div class="chapter-head">
+            <span class="chapter-badge level-daily" data-i18n="g.ch6.badge">Chapter 6 · Everyday Pro</span>
+            <h2 data-i18n="g.ch6.title">Menu Bar Agent &amp; Live Transfers</h2>
+            <p data-i18n="g.ch6.intro">Folded Cloud is designed to stay out of your way: when you close its Settings window (<kbd>⌘</kbd><kbd>W</kbd>), the Dock icon vanishes and it lives quietly in the top-right macOS Menu Bar.</p>
+          </div>
+
+          <figure class="guide-figure guide-figure-narrow">
+            <button type="button" class="screen-shot-btn" data-caption="Menu Bar agent popover with active transfers and quick actions" data-i18n-caption="s4.caption">
+              <img src="assets/screenshots/04-menubar-agent.png" alt="Folded Cloud dropdown menu in macOS menu bar" data-i18n-alt="s4.alt" loading="lazy" />
+              <span class="zoom-hint" data-i18n="guide.zoom">Zoom</span>
+            </button>
+          </figure>
+
+          <ol class="step-list">
+            <li class="step-card">
+              <div class="step-num">1</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch6.s1.t">Check connection status at a glance</h3>
+                <p data-i18n-html="g.ch6.s1.d">Click the <strong>Folded Cloud</strong> triangle icon in the top-right Menu Bar. A green dot (#1) means Telegram is connected and the Finder drive is live. If there is a channel privacy issue or you signed out, a warning indicator appears here immediately.</p>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">2</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch6.s2.t">Monitor or cancel uploads &amp; downloads</h3>
+                <p data-i18n-html="g.ch6.s2.d">Whenever a file is transferring, the <strong>Active Transfers</strong> section (#2) shows live percentages and progress bars. Completed transfers clear automatically so the list stays clean. Click <strong><code>×</code></strong> beside a single file — or <strong>Cancel All</strong> — to immediately abort the transfer inside TDLib as well.</p>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">3</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch6.s3.t">One-click shortcuts</h3>
+                <p data-i18n-html="g.ch6.s3.d">From the popover (#4) you can jump straight to <strong>Open Folded Cloud in Finder</strong>, run a manual <strong>Sync Now</strong> (pulls changes made on another Mac or phone), open <strong>Folder Mirrors…</strong>, open <strong>Settings…</strong>, or read the built-in <strong>Help &amp; FAQ…</strong>. Click <strong>Quit Folded Cloud</strong> (#5) when you want to shut down the background agent completely.</p>
+              </div>
+            </li>
+          </ol>
+        </section>
+
+        <!-- ===============================================================
+             CHAPTER 7: TWO-WAY FOLDER MIRRORS & MULTI-MAC SYNC
+             =============================================================== -->
+        <section id="ch-7" class="chapter-section" tabindex="-1">
+          <div class="chapter-head">
+            <span class="chapter-badge level-daily" data-i18n="g.ch7.badge">Chapter 7 · Everyday Pro</span>
+            <h2 data-i18n="g.ch7.title">Two-Way Folder Mirrors &amp; Multi-Mac Sync</h2>
+            <p data-i18n="g.ch7.intro">Need a real local folder on your Mac (like an Obsidian vault, active code/design project, or Documents folder) to stay offline-ready AND automatically synced across multiple Macs? Use <strong>Folder Mirrors</strong>.</p>
+          </div>
+
+          <figure class="guide-figure">
+            <button type="button" class="screen-shot-btn" data-caption="Mirrors tab: active two-way mirror and Folder in Trash protection" data-i18n-caption="s7.caption">
+              <img src="assets/screenshots/07-settings-mirrors.png" alt="Folded Cloud Settings Mirrors tab" data-i18n-alt="s7.alt" loading="lazy" />
+              <span class="zoom-hint" data-i18n="guide.zoom">Zoom</span>
+            </button>
+          </figure>
+
+          <ol class="step-list">
+            <li class="step-card">
+              <div class="step-num">1</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch7.s1.t">Mode A — Sync a local Mac folder to the cloud ("Mac to Cloud…")</h3>
+                <p data-i18n-html="g.ch7.s1.d">Open <strong>Settings → Mirrors</strong> → click <strong>+ Add Mirror</strong> (#1) → choose <strong>Mac to Cloud…</strong>. Select any folder on your Mac, choose <strong>Two-Way</strong> (recommended) or <strong>Upload Only</strong> (one-way backup), leave <strong>Keep Version History</strong> ON, and click <strong>Add</strong>. Folded Cloud watches the folder in real time with macOS FSEvents and uploads changes automatically.</p>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">2</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch7.s2.t">Mode B — Pull a cloud folder onto a second Mac ("Cloud to Mac…")</h3>
+                <p data-i18n-html="g.ch7.s2.d">On your second Mac, sign in to the same Telegram account and Storage Hub. Open <strong>Settings → Mirrors</strong> → click <strong>+ Add Mirror</strong> → choose <strong>Cloud to Mac…</strong>. Pick the cloud folder you created on Mac #1 and select where to save it locally on Mac #2. Both Macs now stay in two-way sync! If the local folder already has matching files, Folded Cloud compares SHA-256 checksums and skips re-downloading them.</p>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">3</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch7.s3.t">How deletions &amp; conflicts work (zero data loss)</h3>
+                <ul class="mini-steps">
+                  <li data-i18n-html="g.ch7.s3.l1"><strong>Non-destructive deletions:</strong> If you delete a file locally on your Mac (for example, cleaning up duplicate files), Folded Cloud <em>never</em> deletes the cloud backup — and it will <em>not</em> re-download the deleted file back onto that Mac unless another Mac uploads a genuinely newer version.</li>
+                  <li data-i18n-html="g.ch7.s3.l2"><strong>Lossless conflict copies:</strong> If you edit the same file offline on two Macs at once, neither edit is lost. Folded Cloud saves your local edit as a sibling copy (e.g. <code>budget (conflict 27.12 23-40).xlsx</code>) and downloads the other version beside it.</li>
+                </ul>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">4</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch7.s4.t">Pause, Resume &amp; "Folder in Trash" protection</h3>
+                <p data-i18n-html="g.ch7.s4.d">Click <strong>Pause</strong> (#3) to temporarily stop watching a folder, or <strong>Remove</strong> to unlink the mirror (your local files and cloud files are never deleted when removing a mirror rule). If you move a mirrored cloud folder into Finder Trash, Folded Cloud automatically pauses that mirror and shows an orange <strong>Folder in Trash</strong> card (#4) with one-click <strong>Restore</strong> or <strong>Remove</strong> buttons.</p>
+                <div class="note-box note-warn" data-i18n-html="g.ch7.s4.w"><strong>Built-in safety guardrails:</strong> Folded Cloud automatically blocks mirroring system folders (<code>/</code>, <code>/System</code>, your entire Home folder <code>~</code>), <code>~/Library/CloudStorage</code>, or nested overlapping mirrors to prevent infinite sync loops.</div>
+              </div>
+            </li>
+          </ol>
+        </section>
+
+        <!-- ===============================================================
+             CHAPTER 8: FILE VERSION HISTORY
+             =============================================================== -->
+        <section id="ch-8" class="chapter-section" tabindex="-1">
+          <div class="chapter-head">
+            <span class="chapter-badge level-daily" data-i18n="g.ch8.badge">Chapter 8 · Everyday Pro</span>
+            <h2 data-i18n="g.ch8.title">File Version History &amp; One-Click Restore</h2>
+            <p data-i18n="g.ch8.intro">Accidentally saved over an important document or broke a spreadsheet in a mirrored folder? Every time a mirrored file changes, Folded Cloud keeps the previous snapshot.</p>
+          </div>
+
+          <ol class="step-list">
+            <li class="step-card">
+              <div class="step-num">1</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch8.s1.t">Open Version History for a mirror</h3>
+                <p data-i18n-html="g.ch8.s1.d">Go to <strong>Settings → Mirrors</strong>, locate the mirror card containing your file, and click the blue <strong>Version History</strong> button (#2 in the screenshot above).</p>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">2</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch8.s2.t">Browse files and snapshots</h3>
+                <p data-i18n-html="g.ch8.s2.d">Click any file in the left column to see every saved version on the right, complete with version number (<code>v1</code>, <code>v2</code>, <code>v3</code>…), exact date/time, and file size.</p>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">3</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch8.s3.t">Restore in one click</h3>
+                <p data-i18n-html="g.ch8.s3.d">Click <strong>Restore</strong> next to the version you want back. Folded Cloud immediately restores it in Finder <em>and</em> writes the restored file straight into your local Mac mirror folder. Best of all, restoring is non-destructive too — the newer version stays in history in case you want to switch back!</p>
+              </div>
+            </li>
+          </ol>
+        </section>
+
+        <!-- ===============================================================
+             CHAPTER 9: ENCRYPTION, TOUCH ID & PRIVACY GUARD
+             =============================================================== -->
+        <section id="ch-9" class="chapter-section" tabindex="-1">
+          <div class="chapter-head">
+            <span class="chapter-badge level-power" data-i18n="g.ch9.badge">Chapter 9 · Power User</span>
+            <h2 data-i18n="g.ch9.title">Encryption (E2EE), Touch ID &amp; Moving to a New Mac</h2>
+            <p data-i18n="g.ch9.intro">Understand how client-side encryption protects your data, how to back up your Recovery Key, and what the Live Channel Privacy Guard monitors.</p>
+          </div>
+
+          <figure class="guide-figure">
+            <button type="button" class="screen-shot-btn" data-caption="Encryption tab: AES-256-GCM toggle, Touch ID Recovery Key, and Channel Privacy Guard" data-i18n-caption="s8.caption">
+              <img src="assets/screenshots/08-settings-security.png" alt="Folded Cloud Settings Encryption tab" data-i18n-alt="s8.alt" loading="lazy" />
+              <span class="zoom-hint" data-i18n="guide.zoom">Zoom</span>
+            </button>
+          </figure>
+
+          <ol class="step-list">
+            <li class="step-card">
+              <div class="step-num">1</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch9.s1.t">Toggle AES-256-GCM encryption anytime</h3>
+                <p data-i18n-html="g.ch9.s1.d">In <strong>Settings → Encryption</strong>, the switch (#1) controls whether <em>new</em> uploads are encrypted in 1 MB blocks with per-file HKDF-SHA256 keys. Already-encrypted files stay encrypted and remain readable automatically as long as your key is in Keychain.</p>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">2</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch9.s2.t">Back up your Recovery Key (do this once!)</h3>
+                <p data-i18n-html="g.ch9.s2.d">Click <strong>Reveal (Touch ID)</strong> (#2), confirm with your fingerprint or Mac password, and click <strong>Copy</strong> (#4). Save this key in a password manager (Apple Passwords, 1Password, Bitwarden) or offline note.</p>
+                <div class="note-box note-warn" data-i18n-html="g.ch9.s2.w"><strong>Important:</strong> Your master key never leaves your Mac and is never uploaded to Telegram. If you wipe your Mac without saving your Recovery Key, encrypted files cannot be decrypted by anyone — not even you.</div>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">3</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch9.s3.t">Decrypt your files on a second or new Mac</h3>
+                <p data-i18n-html="g.ch9.s3.d">On your new Mac, sign in to the same Telegram account and choose the same Storage Hub (e.g. your existing private channel). Open <strong>Settings → Encryption</strong> → click <strong>Import…</strong> (#3) → paste your Recovery Key → click <strong>Import</strong>. Every encrypted file in Finder now opens normally.</p>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">4</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch9.s4.t">Live Channel Privacy Guard</h3>
+                <p data-i18n-html="g.ch9.s4.d">Every time Folded Cloud wakes up or syncs, it audits your storage channel in Telegram. If someone else joins the channel (<code>memberCount &gt; 1</code>), if a public username is added, or if the channel is deleted, Folded Cloud immediately shows a red warning banner in Settings and the Menu Bar so you catch leaks instantly.</p>
+              </div>
+            </li>
+          </ol>
+        </section>
+
+        <!-- ===============================================================
+             CHAPTER 10: CACHE, UPDATES & LESSER-KNOWN POWER FEATURES
+             =============================================================== -->
+        <section id="ch-10" class="chapter-section" tabindex="-1">
+          <div class="chapter-head">
+            <span class="chapter-badge level-power" data-i18n="g.ch10.badge">Chapter 10 · Power User</span>
+            <h2 data-i18n="g.ch10.title">Cache, Performance, Auto-Updates &amp; Hidden Power Features</h2>
+            <p data-i18n="g.ch10.intro">Fine-tune disk usage, transfer speed, automatic updates, v1 migration, keyboard shortcuts, and clean session management.</p>
+          </div>
+
+          <div class="guide-figure-grid">
+            <figure class="guide-figure">
+              <button type="button" class="screen-shot-btn" data-caption="Settings -> Storage: SSD cache limit, threads, chunk size, and reset" data-i18n-caption="s6.caption">
+                <img src="assets/screenshots/06-settings-storage.png" alt="Folded Cloud Settings Storage tab" data-i18n-alt="s6.alt" loading="lazy" />
+                <span class="zoom-hint" data-i18n="guide.zoom">Zoom</span>
+              </button>
+            </figure>
+            <figure class="guide-figure">
+              <button type="button" class="screen-shot-btn" data-caption="Settings -> General: Launch at Login, Sync, Reconnect, and Auto-Updates" data-i18n-caption="s5.caption">
+                <img src="assets/screenshots/05-settings-general.png" alt="Folded Cloud Settings General tab" data-i18n-alt="s5.alt" loading="lazy" />
+                <span class="zoom-hint" data-i18n="guide.zoom">Zoom</span>
+              </button>
+            </figure>
+          </div>
+
+          <ol class="step-list">
+            <li class="step-card">
+              <div class="step-num">1</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch10.s1.t">SSD Cache Limit &amp; One-Click Clear Cache</h3>
+                <p data-i18n-html="g.ch10.s1.d">Open <strong>Settings → Storage</strong>. Set your preferred <strong>SSD Cache Limit</strong> (default <code>10 GB</code>) — older cached copies are evicted automatically (LRU) once the limit is reached. Click <strong>Clear</strong> anytime to wipe the local cache immediately; your files in Telegram are never touched.</p>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">2</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch10.s2.t">Transfer Threads &amp; Chunk Size (Standard vs. Premium)</h3>
+                <p data-i18n-html="g.ch10.s2.d">Use <strong>Transfer Threads</strong> (<code>1–6</code>, default <code>3</code>) to balance upload/download speed vs. bandwidth. <strong>Chunk Size</strong> defaults automatically to <code>1.9 GB</code> for Standard Telegram accounts or <code>3.9 GB</code> when Telegram Premium is detected, and you can lower it (e.g. <code>500 MB</code>) on unstable Wi-Fi. Click <strong>Reset Settings to Defaults</strong> to restore recommended values anytime.</p>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">3</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch10.s3.t">Launch at Login &amp; Verified Auto-Updates</h3>
+                <p data-i18n-html="g.ch10.s3.d">In <strong>Settings → General</strong>, turn on <strong>Launch at Login</strong> so your Finder drive is ready the moment you log in to macOS. Below it, <strong>Check for updates automatically</strong> notifies you via macOS Notification Center when a new GitHub release drops. Before installing, Folded Cloud verifies <code>SHA256SUMS.txt</code> cryptographically, swaps the app atomically (with automatic rollback if anything fails), and relaunches cleanly.</p>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">4</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch10.s4.t">Automatic Migration from Folded v1 (Zero Re-Uploading)</h3>
+                <p data-i18n-html="g.ch10.s4.d">Used Folded v1 (the older Rust version)? Just sign in to Folded Cloud v2 and connect the same Saved Messages or storage channel. v2 automatically detects legacy v1 manifests (<code>#folded_manifest</code> / <code>manifest.json</code>), converts folder trees and multi-part chunk IDs into the v2 format, and makes all your old files immediately usable in Finder.</p>
+              </div>
+            </li>
+
+            <li class="step-card">
+              <div class="step-num">5</div>
+              <div class="step-body">
+                <h3 data-i18n="g.ch10.s5.t">Lesser-Known Features: Languages, Shortcuts &amp; Clean Sign Out</h3>
+                <ul class="mini-steps">
+                  <li data-i18n-html="g.ch10.s5.l1"><strong>Automatic 8-Language Localization:</strong> Folded Cloud automatically matches your macOS system language (English, Russian, Ukrainian, German, French, Spanish, Simplified Chinese, Japanese) with smart nearest-language fallback — no language menu to fiddle with.</li>
+                  <li data-i18n-html="g.ch10.s5.l2"><strong>Keyboard Shortcuts:</strong> <kbd>⇧</kbd><kbd>⌘</kbd><kbd>F</kbd> opens Folded Cloud in Finder; <kbd>⌘</kbd><kbd>R</kbd> runs Telegram Sync; <kbd>⌘</kbd><kbd>W</kbd> closes the Settings window while keeping the Menu Bar agent active; <kbd>⌘</kbd><kbd>Q</kbd> cleanly disconnects Finder and quits.</li>
+                  <li data-i18n-html="g.ch10.s5.l3"><strong>Single-Instance Protection:</strong> Clicking the app icon twice never launches duplicate Menu Bar icons — it simply brings your existing Folded Cloud instance forward.</li>
+                  <li data-i18n-html="g.ch10.s5.l4"><strong>Clean Sign Out:</strong> Clicking <strong>Sign Out</strong> in <strong>Settings → General</strong> closes the Telegram session, wipes local cached metadata, and disconnects the Finder drive cleanly — while leaving every file inside your Telegram account completely untouched.</li>
+                </ul>
+              </div>
+            </li>
+          </ol>
+
+          <div class="guide-end-cta">
+            <h3 data-i18n="g.end.title">Still stuck on a specific error?</h3>
+            <p data-i18n="g.end.desc">Check the interactive Troubleshooting FAQ on the main page or open an issue on GitHub.</p>
+            <div class="hero-cta">
+              <a class="btn btn-primary" href="index.html#troubleshooting" data-i18n="g.end.faqBtn">Open Troubleshooting FAQ</a>
+              <a class="btn btn-secondary" href="https://github.com/IvanWithSuccess/folded-app/issues" target="_blank" rel="noopener" data-i18n="g.end.issueBtn">Ask on GitHub Issues</a>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong data-i18n="footer.brand">Folded Cloud for macOS</strong>
+        <span data-i18n="footer.sub"> · Native Swift 6 · Apple File Provider · TDLib · AES-256-GCM</span>
+      </div>
+      <div class="footer-links">
+        <a href="index.html" data-i18n="g.nav.home">Overview</a>
+        <a href="index.html#guide" data-i18n="g.nav.buttons">Button Map</a>
+        <a href="https://github.com/IvanWithSuccess/folded-app" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/IvanWithSuccess/folded-app/releases" target="_blank" rel="noopener" data-i18n="footer.releases">Releases</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Native <dialog> Lightbox for Guide Screenshots -->
+  <dialog id="screenshot-lightbox" class="lightbox" closedby="any" aria-labelledby="lightbox-title">
+    <div class="lightbox-head">
+      <h1 id="lightbox-title" data-i18n="lightbox.title">Screenshot</h1>
+      <form method="dialog">
+        <button type="submit" class="btn btn-secondary btn-sm" autofocus data-i18n="lightbox.close">Close</button>
+      </form>
+    </div>
+    <img id="lightbox-img" src="" alt="" />
+  </dialog>
+
+  <script src="guide-i18n.js" defer></script>
+  <script src="app.js" defer></script>
+</body>
+</html>

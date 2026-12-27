@@ -7,6 +7,7 @@ window.FOLDED_I18N = {
     "nav.langAria": "Язык сайта",
     "nav.video": "Видео",
     "nav.features": "Возможности",
+    "nav.tutorial": "Обучение с нуля",
     "nav.guide": "Гид по кнопкам",
     "nav.troubleshooting": "Решение проблем",
     "nav.download": "Скачать",
@@ -15,6 +16,7 @@ window.FOLDED_I18N = {
     "hero.title": "Ваш Telegram — как нативный диск в Finder",
     "hero.sub": "Никаких лишних окон. Folded Cloud встраивается прямо в Finder рядом с iCloud Drive, шифрует файлы на MacBook ключом AES-256-GCM и тихо работает из строки меню.",
     "hero.downloadPrefix": "Скачать для macOS ",
+    "hero.guide": "Обучение с нуля",
     "hero.watch": "Смотреть презентацию (0:28)",
     "hero.meta4": "59 доказательств Lean 4",
 
@@ -48,6 +50,7 @@ window.FOLDED_I18N = {
     "guide.eyebrow": "Подробная инструкция",
     "guide.title": "Гид по абсолютно каждой кнопке",
     "guide.sub": "Нажмите на любой скриншот, чтобы увеличить его. Синие номера на картинках соответствуют пунктам описания справа.",
+    "guide.fullTutorialBtn": "Впервые устанавливаете Folded Cloud? Открыть полное обучение с нуля →",
     "guide.searchPlaceholder": "Поиск по кнопкам, настройкам и проблемам (например: Touch ID, зеркало, корзина)…",
     "guide.searchAria": "Поиск по инструкции и решениям проблем",
     "guide.pillsAria": "Разделы инструкции",
