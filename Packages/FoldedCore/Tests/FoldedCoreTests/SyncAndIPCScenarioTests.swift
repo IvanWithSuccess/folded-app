@@ -443,11 +443,11 @@ struct SyncAndIPCScenarioTests {
 
     // MARK: - Two-Way Mirror Reconciler & Subtree Version Queries
 
-    @Test("MirrorReconciler: 3-way decision matrix (additive Option B, fast-forward, conflict, uploadOnly)")
+    @Test("MirrorReconciler: 3-way decision matrix (additive non-destructive, fast-forward, conflict, uploadOnly)")
     func testMirrorReconcilerDecisionMatrixAndSubtreeQueries() throws {
         // 1. Both absent -> inSync
         #expect(MirrorReconciler.decide(syncMode: .twoWay, localSHA: nil, cloudExists: false, cloudSHA: nil, lastSyncedSHA: nil) == .inSync)
-        // 2. Cloud only -> download in twoWay, ignore in uploadOnly (Option B: never deletes cloud!)
+        // 2. Cloud only -> download in twoWay, ignore in uploadOnly (never deletes cloud!)
         #expect(MirrorReconciler.decide(syncMode: .twoWay, localSHA: nil, cloudExists: true, cloudSHA: "aaa", lastSyncedSHA: "aaa") == .downloadCloud)
         #expect(MirrorReconciler.decide(syncMode: .uploadOnly, localSHA: nil, cloudExists: true, cloudSHA: "aaa", lastSyncedSHA: "aaa") == .inSync)
         // 3. Local only -> upload in both modes

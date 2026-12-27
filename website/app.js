@@ -193,7 +193,7 @@
       });
     }
 
-    // Modern Web Guidance fallback for browsers without native <dialog closedby="any"> (Safari)
+    // Backdrop click fallback for browsers without native <dialog closedby="any"> (Safari)
     if (!("closedBy" in HTMLDialogElement.prototype)) {
       const outside = (e, dlg) => {
         const r = dlg.getBoundingClientRect();

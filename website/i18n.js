@@ -228,3 +228,4 @@ window.FOLDED_I18N = {
     "footer.report": "Сообщить об ошибке"
   }
 };
+

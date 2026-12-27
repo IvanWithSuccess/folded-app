@@ -1,6 +1,6 @@
-/* Folded Cloud · Apple-Minimalist Static Website
- * Follows Modern Web Guidance: native color-scheme + light-dark() with media fallback,
- * native <details> accordion animation, native <dialog> lightbox scroll containment. */
+/* Folded Cloud · Minimalist Static Website
+ * Uses native color-scheme + light-dark() with media query fallback,
+ * native <details> accordion animation, and native <dialog> lightbox. */
 
 :root {
   color-scheme: light dark;

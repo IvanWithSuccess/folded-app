@@ -4,7 +4,7 @@ import Foundation
 /// in a Folder Mirror (`Mac ↔ Cloud` or `Mac → Cloud`).
 ///
 /// Key invariants (formally verified in `FormalVerification/FoldedProofs/TwoWayMirror.lean`):
-/// 1. **Additive / Non-destructive (Option B)**: NEVER deletes local or cloud files!
+/// 1. **Additive / Non-destructive sync**: NEVER deletes local or cloud files!
 /// 2. **Upload-only safety**: `.uploadOnly` NEVER writes to or modifies the local disk.
 /// 3. **Zero-copy reconnect**: Identical SHA-256 on both sides always yields `.inSync`.
 /// 4. **Zero-loss conflict resolution**: Concurrent edits on two independent Macs preserve
@@ -41,7 +41,7 @@ public enum MirrorReconciler {
 
         case (nil, true):
             // File exists only in cloud: download in two-way mode, ignore in upload-only mode.
-            // (Option B: local deletions are NEVER propagated to cloud!)
+            // (Non-destructive sync: local deletions are NEVER propagated to cloud!)
             return syncMode == .twoWay ? .downloadCloud : .inSync
 
         case (.some, false):

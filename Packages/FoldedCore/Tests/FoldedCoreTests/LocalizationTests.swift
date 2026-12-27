@@ -96,3 +96,4 @@ struct LocalizationTests {
         #expect(L10n.filesCount(7, language: .ja) == "7 件のファイル")
     }
 }
+

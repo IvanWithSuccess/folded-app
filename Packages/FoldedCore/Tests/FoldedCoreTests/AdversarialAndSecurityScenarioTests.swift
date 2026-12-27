@@ -125,7 +125,7 @@ struct AdversarialAndSecurityScenarioTests {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let fakeHome = dir.appendingPathComponent("Users/ivan", isDirectory: true)
+        let fakeHome = dir.appendingPathComponent("Users/testuser", isDirectory: true)
         let fakeAppRoot = fakeHome.appendingPathComponent("Library/Group Containers/TEAM.com.folded.cloud", isDirectory: true)
         let fakeCloudStorage = fakeHome.appendingPathComponent("Library/CloudStorage/FoldedCloud", isDirectory: true)
         let docsA = fakeHome.appendingPathComponent("Documents/WorkA", isDirectory: true)

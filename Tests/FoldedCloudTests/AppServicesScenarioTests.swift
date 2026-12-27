@@ -225,7 +225,7 @@ struct AppServicesScenarioTests {
         #expect(FileManager.default.fileExists(atPath: localSpecURL.path))
         #expect(try Data(contentsOf: localSpecURL) == v1Bytes)
 
-        // 2. Option B (Non-destructive delete): deleting locally MUST NOT delete cloud file; next two-way reconcile restores it!
+        // 2. Non-destructive delete: deleting locally MUST NOT delete cloud file; next two-way reconcile restores it!
         try FileManager.default.removeItem(at: localSpecURL)
         #expect(try db.fetchFile(id: cloudFileV1.id)?.deletedAt == nil)
         await engine.reconcileRule(rule)

@@ -6,7 +6,7 @@ Corresponds to:
 - `Sources/FoldedCloud/Services/MirrorEngine.swift`
 
 We formally prove all safety & convergence properties of multi-Mac two-way mirrors
-under Option B (additive / non-destructive sync):
+under an additive / non-destructive sync policy:
 1. `decide_non_destructive`: The reconciliation protocol NEVER deletes any file on either side.
 2. `decide_uploadOnly_never_writes_local`: In `uploadOnly` mode, the mirror NEVER downloads
    over or creates files on the local disk.
@@ -45,7 +45,7 @@ def writesLocalDisk : ReconcileAction → Bool
   | .conflictKeepBothDownloadCloud => true
 
 /-- Predicate: does an action delete any file (local or cloud)?
-    Under Option B, no action in `ReconcileAction` can EVER delete data. -/
+    Under the additive sync policy, no action in `ReconcileAction` can EVER delete data. -/
 def deletesAnyFile : ReconcileAction → Bool
   | _ => false
 
@@ -92,7 +92,7 @@ def decide
               | .uploadOnly => .uploadLocal
               | .twoWay => .conflictKeepBothDownloadCloud
 
-/-- Theorem 1 (Option B Non-Destructive Invariant):
+/-- Theorem 1 (Non-Destructive Invariant):
     No reconciliation decision EVER deletes a local or cloud file. -/
 theorem decide_non_destructive
     (mode : SyncMode) (l c base : Option String) (ce : Bool) :
@@ -166,7 +166,7 @@ theorem decide_true_conflict_preserves_both
   have hcb : (cSHA != base) = true := by simp [bne, beq_false_of_ne hcDiff]
   simp [decide, hlc, hlb, hcb]
 
-/-- Theorem 7 (Local Deletion Safety under Option B):
+/-- Theorem 7 (Local Deletion Safety):
     When a file is deleted locally (`localSHA = none`) while still in cloud, `twoWay` restores it
     from cloud and `uploadOnly` leaves the cloud copy untouched (never deletes). -/
 theorem decide_local_deletion_preserves_cloud

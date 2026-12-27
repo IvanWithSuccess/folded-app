@@ -241,7 +241,7 @@ public actor MirrorEngine {
     /// Runs a full non-destructive 3-way reconciliation for `rule`:
     /// - Uploads new/modified local files
     /// - In `.twoWay` mode, downloads new/modified cloud files (with zero echo-loop and zero-loss conflict copies)
-    /// - NEVER propagates deletions (additive Option B policy)
+    /// - NEVER propagates deletions (additive non-destructive sync policy)
     public func triggerInitialScan(for rule: MirrorRuleRecord) {
         guard FileManager.default.fileExists(atPath: rule.localPath),
               !SafePathValidator.isSymbolicLink(atPath: rule.localPath) else {
@@ -570,7 +570,7 @@ public actor MirrorEngine {
     }
 
     /// Strictly filters FSEvents so Finder/Spotlight/QuickLook metadata touches & deletions NEVER trigger sync!
-    /// (Option B: local deletions are strictly ignored.)
+    /// (Non-destructive sync: local deletions are strictly ignored.)
     private static func isContentModificationEvent(_ flags: FSEventStreamEventFlags) -> Bool {
         let contentMask = FSEventStreamEventFlags(
             kFSEventStreamEventFlagItemCreated
