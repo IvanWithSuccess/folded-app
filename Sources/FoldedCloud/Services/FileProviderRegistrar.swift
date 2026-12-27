@@ -11,6 +11,7 @@ public enum FileProviderStatus: Equatable, Sendable {
 
 public actor FileProviderRegistrar {
     public let domain: NSFileProviderDomain
+    private var coalescedSignalTask: Task<Void, Never>?
 
     public init() {
         self.domain = NSFileProviderDomain(
@@ -46,6 +47,8 @@ public actor FileProviderRegistrar {
         reason: String = AppPaths.hostDisconnectedReason,
         temporary: Bool = true
     ) async {
+        coalescedSignalTask?.cancel()
+        coalescedSignalTask = nil
         guard let manager = NSFileProviderManager(for: domain) else { return }
         let options: NSFileProviderManager.DisconnectionOptions = temporary ? .temporary : []
         try? await manager.disconnect(reason: reason, options: options)
@@ -72,14 +75,29 @@ public actor FileProviderRegistrar {
     }
 
     public func unregisterDomain() async {
+        coalescedSignalTask?.cancel()
+        coalescedSignalTask = nil
         try? await NSFileProviderManager.remove(domain)
     }
 
     public func signalChanges(in container: NSFileProviderItemIdentifier = .workingSet) async {
+        coalescedSignalTask?.cancel()
+        coalescedSignalTask = nil
         guard let manager = NSFileProviderManager(for: domain) else { return }
         try? await manager.signalEnumerator(for: container)
         if container != .rootContainer {
             try? await manager.signalEnumerator(for: .rootContainer)
+        }
+    }
+
+    /// Coalesced Finder signal for high-volume background / mirror batches so `fileproviderd`
+    /// wakes up once per burst instead of hundreds of times in a row.
+    public func scheduleSignalChanges(debounceMilliseconds: Int = 450) {
+        coalescedSignalTask?.cancel()
+        coalescedSignalTask = Task(priority: .utility) { [weak self] in
+            try? await Task.sleep(for: .milliseconds(debounceMilliseconds))
+            guard !Task.isCancelled, let self else { return }
+            await self.signalChanges()
         }
     }
 

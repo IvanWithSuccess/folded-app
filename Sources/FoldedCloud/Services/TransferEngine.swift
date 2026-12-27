@@ -73,12 +73,20 @@ public struct TransferItemSnapshot: Identifiable, Sendable, Equatable {
 private final class ChunkProgressBox: @unchecked Sendable {
     private let lock = NSLock()
     private var bytesByPart: [Int: Int64] = [:]
+    private var lastUIEmitTime: CFAbsoluteTime = 0
 
-    func update(partIndex: Int, bytes: Int64) -> Int64 {
+    func update(partIndex: Int, bytes: Int64, totalBytes: Int64, minInterval: CFAbsoluteTime = 0.16) -> (aggregate: Int64, shouldEmitUI: Bool) {
         lock.lock()
         defer { lock.unlock() }
         bytesByPart[partIndex] = bytes
-        return bytesByPart.values.reduce(0, +)
+        let aggregate = bytesByPart.values.reduce(0, +)
+        let now = CFAbsoluteTimeGetCurrent()
+        let isComplete = totalBytes > 0 && aggregate >= totalBytes
+        if isComplete || (now - lastUIEmitTime) >= minInterval {
+            lastUIEmitTime = now
+            return (aggregate, true)
+        }
+        return (aggregate, false)
     }
 }
 
@@ -101,6 +109,7 @@ public actor TransferEngine {
     private var cancelHandlers: [String: @Sendable () -> Void] = [:]
     private var observers: [UUID: @Sendable ([TransferItemSnapshot]) -> Void] = [:]
     private var onManifestDirty: (@Sendable () async -> Void)?
+    private var lastProgressBroadcastAt: CFAbsoluteTime = 0
 
     public init(
         database: DatabaseManager,
@@ -211,7 +220,12 @@ public actor TransferEngine {
         }
     }
 
-    private func broadcast() {
+    private func broadcast(force: Bool = true) {
+        let now = CFAbsoluteTimeGetCurrent()
+        if !force && (now - lastProgressBroadcastAt) < 0.15 {
+            return
+        }
+        lastProgressBroadcastAt = now
         let snap = sortedSnapshots()
         for (_, obs) in observers {
             obs(snap)
@@ -227,13 +241,23 @@ public actor TransferEngine {
         replacingFileID: String? = nil,
         keepVersionHistory: Bool = true,
         skipIfUnchanged: Bool = false,
+        precomputedSHA256: String? = nil,
         priority: TransferPriority = .userInteractive,
         onProgress: (@Sendable (Int64, Int64) -> Void)? = nil
     ) async throws -> FileRecord {
         let fileName = overrideFileName ?? sourceURL.lastPathComponent
-        let attrs = try FileManager.default.attributesOfItem(atPath: sourceURL.path)
-        let totalSize = (attrs[.size] as? NSNumber)?.int64Value ?? 0
-        let plainSHA = try StreamChunker.computeSHA256(of: sourceURL)
+        let hashPriority: TaskPriority = priority >= .userInteractive ? .userInitiated : .utility
+        let (totalSize, plainSHA) = try await Task.detached(priority: hashPriority) { () throws -> (Int64, String) in
+            let attrs = try FileManager.default.attributesOfItem(atPath: sourceURL.path)
+            let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+            let sha: String
+            if let precomputedSHA256, !precomputedSHA256.isEmpty {
+                sha = precomputedSHA256
+            } else {
+                sha = try StreamChunker.computeSHA256(of: sourceURL)
+            }
+            return (size, sha)
+        }.value
 
         // Content deduplication: when mirroring (or skipIfUnchanged), never re-upload or create a new version if content is byte-identical!
         if skipIfUnchanged,
@@ -269,8 +293,11 @@ public actor TransferEngine {
 
         let maxConcurrency = maxConcurrentChunks
         let taskPriority: TaskPriority = priority >= .userInteractive ? .userInitiated : .utility
+        let db = self.database
+        let cache = self.cacheManager
+        let ocr = self.ocrEngine
 
-        let workTask = Task<FileRecord, Error> { [self] in
+        let workTask = Task.detached(priority: taskPriority) { [self] () throws -> FileRecord in
             let uploadedChunks = try await self.runBoundedUpload(
                 plan: plan,
                 maxConcurrency: maxConcurrency,
@@ -308,33 +335,35 @@ public actor TransferEngine {
 
             let savedFile: FileRecord
             if let replacingFileID, keepVersionHistory {
-                savedFile = try database.saveNewFileVersion(existingFileID: replacingFileID, newFile: newRecord, chunks: uploadedChunks)
-            } else if let existing = try database.findCurrentFile(name: fileName, folderID: folderID) {
+                savedFile = try db.saveNewFileVersion(existingFileID: replacingFileID, newFile: newRecord, chunks: uploadedChunks)
+            } else if let existing = try db.findCurrentFile(name: fileName, folderID: folderID) {
                 if keepVersionHistory {
-                    savedFile = try database.saveNewFileVersion(existingFileID: existing.id, newFile: newRecord, chunks: uploadedChunks)
+                    savedFile = try db.saveNewFileVersion(existingFileID: existing.id, newFile: newRecord, chunks: uploadedChunks)
                 } else {
-                    try? database.softDeleteFile(id: existing.id)
-                    savedFile = try database.saveFile(newRecord, chunks: uploadedChunks)
+                    try? db.softDeleteFile(id: existing.id)
+                    savedFile = try db.saveFile(newRecord, chunks: uploadedChunks)
                 }
             } else {
-                savedFile = try database.saveFile(newRecord, chunks: uploadedChunks)
+                savedFile = try db.saveFile(newRecord, chunks: uploadedChunks)
             }
 
-            // Copy into local cache if small enough (< 256 MiB) for instant local re-opening & thumbnailing
+            // Copy into local cache ONLY for interactive/Finder uploads (< 256 MiB).
+            // Mirror uploads ALREADY live on the user's Mac SSD — copying them into `cache/`
+            // during a large folder sync would double SSD I/O and spawn hundreds of thumbnail jobs.
             var cachedForThumb: URL? = nil
-            if totalSize < 256 * 1024 * 1024 {
-                let cacheDest = await cacheManager.cacheDestinationURL(for: savedFile)
+            if priority >= .userInteractive && totalSize < 256 * 1024 * 1024 {
+                let cacheDest = await cache.cacheDestinationURL(for: savedFile)
                 try? FileManager.default.removeItem(at: cacheDest)
                 if (try? FileManager.default.copyItem(at: sourceURL, to: cacheDest)) != nil {
-                    try? await cacheManager.registerCachedFile(fileID: savedFile.id, at: cacheDest)
+                    try? await cache.registerCachedFile(fileID: savedFile.id, at: cacheDest)
                     cachedForThumb = cacheDest
                 }
             }
 
-            // Generate lightweight local thumbnail + Spotlight metadata without redundant temp copies
+            // Generate lightweight local thumbnail + Spotlight metadata for interactive uploads
             if savedFile.isImage || savedFile.isPDF || savedFile.isVideo, let thumbSource = cachedForThumb {
-                Task(priority: .background) { [ocrEngine] in
-                    await ocrEngine.processFile(savedFile, localURL: thumbSource)
+                Task(priority: .background) {
+                    await ocr.processFile(savedFile, localURL: thumbSource)
                 }
             }
 
@@ -351,7 +380,11 @@ public actor TransferEngine {
                 workTask.cancel()
             }
             markCompleted(taskID: taskID, totalBytes: totalSize)
-            await registrar.signalChanges()
+            if priority >= .userInteractive {
+                await registrar.signalChanges()
+            } else {
+                await registrar.scheduleSignalChanges()
+            }
             if let onManifestDirty { await onManifestDirty() }
             return savedFile
         } catch is CancellationError {
@@ -465,8 +498,11 @@ public actor TransferEngine {
         let taskPriority: TaskPriority = priority >= .userInteractive ? .userInitiated : .utility
         let tdPriority = priority.rawValue
         let useSequential = sequentialStreaming
+        let cache = self.cacheManager
+        let ocr = self.ocrEngine
+        let td = self.tdlib
 
-        let workTask = Task<URL, Error> { [self] in
+        let workTask = Task.detached(priority: taskPriority) { [self] () throws -> URL in
             do {
                 if useSequential {
                     // Low-disk-footprint sequential streaming: download 1 chunk -> decrypt/append -> delete raw chunk immediately!
@@ -495,7 +531,8 @@ public actor TransferEngine {
                     )
 
                     try Task.checkCancellation()
-                    guard self.isTaskActive(taskID: taskID) else {
+                    let active = await self.isTaskActive(taskID: taskID)
+                    guard active else {
                         throw CancellationError()
                     }
 
@@ -510,7 +547,7 @@ public actor TransferEngine {
                     // Free TDLib's raw downloaded chunk copies once assembled (avoids keeping 2x copies on SSD)
                     if chunks.count > 1 || file.isEncrypted || !shouldCache {
                         for chunk in chunks {
-                            await self.tdlib.deleteDownloadedFile(
+                            await td.deleteDownloadedFile(
                                 chatID: chunk.chatID,
                                 messageID: chunk.messageID,
                                 remoteFileID: chunk.tdFileID
@@ -525,10 +562,12 @@ public actor TransferEngine {
             }
 
             if shouldCache {
-                try? await cacheManager.registerCachedFile(fileID: file.id, at: assembleTarget)
-                // Opportunistically generate thumbnail / OCR after download
-                Task(priority: .background) { [ocrEngine] in
-                    await ocrEngine.processFile(file, localURL: assembleTarget)
+                try? await cache.registerCachedFile(fileID: file.id, at: assembleTarget)
+                // Opportunistically generate thumbnail / Spotlight metadata after interactive download
+                if priority >= .userInteractive {
+                    Task(priority: .background) {
+                        await ocr.processFile(file, localURL: assembleTarget)
+                    }
                 }
             }
 
@@ -613,14 +652,17 @@ public actor TransferEngine {
                         localURL: prepared.tempFileURL,
                         caption: "FOLDED|v2|\(fileID)|p\(planItem.partIndex)"
                     ) { sent, _ in
-                        let aggregate = progressBox.update(
+                        let update = progressBox.update(
                             partIndex: planItem.partIndex,
-                            bytes: min(sent, prepared.storedSize)
+                            bytes: min(sent, prepared.storedSize),
+                            totalBytes: totalSize
                         )
-                        let clamped = min(aggregate, totalSize)
+                        let clamped = min(update.aggregate, totalSize)
                         onProgress?(clamped, totalSize)
-                        Task {
-                            await self.updateProgress(taskID: taskID, completed: clamped, total: totalSize, startedAt: startedAt)
+                        if update.shouldEmitUI {
+                            Task(priority: .utility) {
+                                await self.updateProgress(taskID: taskID, completed: clamped, total: totalSize, startedAt: startedAt)
+                            }
                         }
                     }
 
@@ -697,11 +739,13 @@ public actor TransferEngine {
                 remoteFileID: chunk.tdFileID,
                 priority: tdPriority
             ) { done, _ in
-                let agg = progressBox.update(partIndex: chunk.partIndex, bytes: done)
-                let clamped = min(agg, fileSize)
+                let update = progressBox.update(partIndex: chunk.partIndex, bytes: done, totalBytes: fileSize)
+                let clamped = min(update.aggregate, fileSize)
                 onProgress?(clamped, fileSize)
-                Task {
-                    await self.updateProgress(taskID: taskID, completed: clamped, total: fileSize, startedAt: startedAt)
+                if update.shouldEmitUI {
+                    Task(priority: .utility) {
+                        await self.updateProgress(taskID: taskID, completed: clamped, total: fileSize, startedAt: startedAt)
+                    }
                 }
             }
 
@@ -770,11 +814,13 @@ public actor TransferEngine {
                         remoteFileID: chunk.tdFileID,
                         priority: tdPriority
                     ) { done, _ in
-                        let agg = progressBox.update(partIndex: chunk.partIndex, bytes: done)
-                        let clamped = min(agg, fileSize)
+                        let update = progressBox.update(partIndex: chunk.partIndex, bytes: done, totalBytes: fileSize)
+                        let clamped = min(update.aggregate, fileSize)
                         onProgress?(clamped, fileSize)
-                        Task {
-                            await self.updateProgress(taskID: taskID, completed: clamped, total: fileSize, startedAt: startedAt)
+                        if update.shouldEmitUI {
+                            Task(priority: .utility) {
+                                await self.updateProgress(taskID: taskID, completed: clamped, total: fileSize, startedAt: startedAt)
+                            }
                         }
                     }
                     return (chunk.partIndex, localURL)
@@ -807,7 +853,7 @@ public actor TransferEngine {
             errorMessage: nil,
             createdAt: existing.createdAt
         )
-        broadcast()
+        broadcast(force: false)
     }
 
     private func markCompleted(taskID: String, totalBytes: Int64) {

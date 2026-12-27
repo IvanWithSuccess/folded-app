@@ -421,6 +421,8 @@ public struct MirrorFileStateRecord: Codable, FetchableRecord, PersistableRecord
     public var lastSHA256: String?
     public var lastFileID: String?
     public var lastSyncedAt: Int64
+    public var lastLocalSize: Int64?
+    public var lastLocalMtime: Double?
 
     public enum CodingKeys: String, CodingKey {
         case ruleID = "rule_id"
@@ -428,6 +430,8 @@ public struct MirrorFileStateRecord: Codable, FetchableRecord, PersistableRecord
         case lastSHA256 = "last_sha256"
         case lastFileID = "last_file_id"
         case lastSyncedAt = "last_synced_at"
+        case lastLocalSize = "last_local_size"
+        case lastLocalMtime = "last_local_mtime"
     }
 
     public init(
@@ -435,13 +439,17 @@ public struct MirrorFileStateRecord: Codable, FetchableRecord, PersistableRecord
         relPath: String,
         lastSHA256: String?,
         lastFileID: String?,
-        lastSyncedAt: Int64 = Int64(Date().timeIntervalSince1970)
+        lastSyncedAt: Int64 = Int64(Date().timeIntervalSince1970),
+        lastLocalSize: Int64? = nil,
+        lastLocalMtime: Double? = nil
     ) {
         self.ruleID = ruleID
         self.relPath = relPath
         self.lastSHA256 = lastSHA256
         self.lastFileID = lastFileID
         self.lastSyncedAt = lastSyncedAt
+        self.lastLocalSize = lastLocalSize
+        self.lastLocalMtime = lastLocalMtime
     }
 }
 
@@ -533,7 +541,7 @@ public struct SearchResultItem: Sendable, Identifiable, Hashable {
     }
 }
 
-public struct StorageStats: Sendable {
+public struct StorageStats: Sendable, Equatable {
     public let totalFiles: Int
     public let totalFolders: Int
     public let totalCloudBytes: Int64

@@ -196,6 +196,11 @@ public final class DatabaseManager: Sendable {
                 """)
         }
 
+        migrator.registerMigration("v6_mirror_stat_cache") { db in
+            try db.execute(sql: "ALTER TABLE mirror_file_state ADD COLUMN last_local_size INTEGER")
+            try db.execute(sql: "ALTER TABLE mirror_file_state ADD COLUMN last_local_mtime REAL")
+        }
+
         return migrator
     }
 
@@ -1318,6 +1323,19 @@ public final class DatabaseManager: Sendable {
     /// along with their relative Unix-style path (e.g. `Subfolder/doc.pdf`) and total version count.
     public func listSubtreeFiles(inFolderID rootFolderID: String) throws -> [SubtreeFileEntry] {
         try dbPool.read { db in
+            // Single aggregate query eliminates N+1 version-count queries on large mirrors
+            let versionCountRows = try Row.fetchAll(
+                db,
+                sql: "SELECT COALESCE(version_of, id) AS root_id, COUNT(*) AS cnt FROM files GROUP BY COALESCE(version_of, id)"
+            )
+            var versionCounts: [String: Int] = [:]
+            versionCounts.reserveCapacity(versionCountRows.count)
+            for row in versionCountRows {
+                if let rootID: String = row["root_id"] {
+                    versionCounts[rootID] = row["cnt"] ?? 1
+                }
+            }
+
             var result: [SubtreeFileEntry] = []
             var visited = Set<String>()
 
@@ -1332,11 +1350,7 @@ public final class DatabaseManager: Sendable {
                 for f in files {
                     let rel = prefix.isEmpty ? f.name : "\(prefix)/\(f.name)"
                     let rootID = f.versionOf ?? f.id
-                    let count = try Int.fetchOne(
-                        db,
-                        sql: "SELECT COUNT(*) FROM files WHERE id = ? OR version_of = ?",
-                        arguments: [rootID, rootID]
-                    ) ?? 1
+                    let count = versionCounts[rootID] ?? 1
                     result.append(SubtreeFileEntry(relPath: rel, file: f, versionCount: count))
                 }
 

@@ -12,6 +12,7 @@ public actor ManifestSyncService {
     private var remoteRefreshTask: Task<Void, Never>?
     private var crawlerTask: Task<Void, Never>?
     private var isSyncing: Bool = false
+    private var hasPendingPush: Bool = false
     private var onFilesUpdated: (@Sendable () async -> Void)?
 
     public init(
@@ -49,42 +50,54 @@ public actor ManifestSyncService {
     public func schedulePushManifest() {
         debounceTask?.cancel()
         debounceTask = Task(priority: .utility) { [weak self] in
-            try? await Task.sleep(for: .seconds(3))
+            try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled, let self else { return }
             try? await self.pushManifestNow()
         }
     }
 
     public func pushManifestNow() async throws {
-        guard storageChatID != 0, !isSyncing else { return }
+        guard storageChatID != 0 else { return }
+        if isSyncing {
+            hasPendingPush = true
+            return
+        }
         isSyncing = true
-        defer { isSyncing = false }
+        defer {
+            isSyncing = false
+            if hasPendingPush {
+                hasPendingPush = false
+                schedulePushManifest()
+            }
+        }
 
-        let snap = try database.exportFullSnapshot(storageChatID: storageChatID)
-        let manifest = FoldedManifestV2(
-            storageChatID: storageChatID,
-            folders: snap.folders,
-            files: snap.files,
-            chunks: snap.chunks,
-            notes: snap.notes,
-            noteAttachments: snap.attachments
-        )
-        let compressed = try ManifestCodec.encodeCompressed(manifest)
-        // Store manifest persistently (atomic overwrite) so TDLib can safely finish/retry uploads across restarts
+        let targetChat = storageChatID
+        let db = self.database
         let manifestURL = paths.rootDirectory.appendingPathComponent(FoldedManifestV2.fileName)
-        try compressed.write(to: manifestURL, options: .atomic)
-
-        // Delete older manifest messages after uploading the new one
-        let previousMsgIDStr = try? database.getSyncState(key: "manifest_message_id")
-        let previousMsgID = previousMsgIDStr.flatMap(Int64.init)
+        let (manifestUpdatedAt, previousMsgID) = try await Task.detached(priority: .utility) {
+            let snap = try db.exportFullSnapshot(storageChatID: targetChat)
+            let manifest = FoldedManifestV2(
+                storageChatID: targetChat,
+                folders: snap.folders,
+                files: snap.files,
+                chunks: snap.chunks,
+                notes: snap.notes,
+                noteAttachments: snap.attachments
+            )
+            let compressed = try ManifestCodec.encodeCompressed(manifest)
+            // Store manifest persistently (atomic overwrite) so TDLib can safely finish/retry uploads across restarts
+            try compressed.write(to: manifestURL, options: .atomic)
+            let prev = (try? db.getSyncState(key: "manifest_message_id")).flatMap(Int64.init)
+            return (manifest.updatedAt, prev)
+        }.value
 
         let uploaded = try await tdlib.uploadDocument(
             chatID: storageChatID,
             localURL: manifestURL,
-            caption: "\(FoldedManifestV2.hashtag) updated=\(manifest.updatedAt)"
+            caption: "\(FoldedManifestV2.hashtag) updated=\(manifestUpdatedAt)"
         )
         try database.setSyncState(key: "manifest_message_id", value: String(uploaded.messageID))
-        try database.setSyncState(key: "last_manifest_push", value: String(manifest.updatedAt))
+        try database.setSyncState(key: "last_manifest_push", value: String(manifestUpdatedAt))
 
         if let previousMsgID, previousMsgID != uploaded.messageID {
             try? await tdlib.deleteMessages(chatID: storageChatID, messageIDs: [previousMsgID])

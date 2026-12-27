@@ -448,5 +448,94 @@ struct AppServicesScenarioTests {
 
         await engine.stopAll()
     }
+
+    @Test("MirrorEngine Performance: concurrent batch upload passes precomputed SHA-256, throttles UI updates, and persists stat() cache across restarts")
+    func testMirrorConcurrentBatchAndPersistedStatFastPath() async throws {
+        let (_, db, dir) = try makeSandbox()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let mirrorDir = dir.appendingPathComponent("LargeDocs", isDirectory: true)
+        for subIdx in 0..<3 {
+            let sub = mirrorDir.appendingPathComponent("Sub\(subIdx)", isDirectory: true)
+            try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+            for fileIdx in 0..<10 {
+                let fileURL = sub.appendingPathComponent("doc_\(fileIdx).txt")
+                try Data("Document payload sub=\(subIdx) idx=\(fileIdx)".utf8).write(to: fileURL)
+            }
+        }
+
+        let cloudRoot = try db.saveFolder(FolderRecord(name: "LargeDocs", parentID: nil))
+        let rule = MirrorRuleRecord(localPath: mirrorDir.path, remoteFolderID: cloudRoot.id, syncMode: .twoWay, keepHistory: true, enabled: true)
+        try db.saveMirrorRule(rule)
+
+        let lock = NSLock()
+        nonisolated(unsafe) var uploadCount = 0
+        nonisolated(unsafe) var receivedPrecomputedHashes = 0
+        nonisolated(unsafe) var observerCalls = 0
+        let folderLock = NSLock()
+
+        let makeHandler: () -> MirrorEngine.SyncFileWithHashHandler = {
+            { localURL, r, relSubpath, precomputedSHA in
+                let parts = relSubpath.split(separator: "/").map(String.init)
+                let targetFolderID: String = folderLock.withLock {
+                    var fid = r.remoteFolderID
+                    for dirName in parts.dropLast() {
+                        if let existing = (try? db.listFolders(parentID: fid))?.first(where: { $0.name == dirName }) {
+                            fid = existing.id
+                        } else if let created = try? db.saveFolder(FolderRecord(name: dirName, parentID: fid)) {
+                            fid = created.id
+                        }
+                    }
+                    return fid
+                }
+                let data = (try? Data(contentsOf: localURL)) ?? Data()
+                let sha = precomputedSHA ?? (try? StreamChunker.computeSHA256(of: localURL))
+                lock.withLock {
+                    uploadCount += 1
+                    if precomputedSHA != nil { receivedPrecomputedHashes += 1 }
+                }
+                let rec = FileRecord(
+                    name: localURL.lastPathComponent,
+                    size: Int64(data.count),
+                    chunkSize: 1000,
+                    sha256: sha,
+                    folderID: targetFolderID,
+                    storageChatID: 1
+                )
+                return try? db.saveFile(rec, chunks: [])
+            }
+        }
+
+        // 1. First reconcile uploads all 30 files concurrently, passes precomputed SHA-256, and throttles status notifications
+        let engine1 = MirrorEngine(database: db, syncFileWithHashHandler: makeHandler())
+        await engine1.setStatusObserver {
+            lock.withLock { observerCalls += 1 }
+        }
+        await engine1.reconcileRule(rule)
+        await engine1.stopAll()
+
+        #expect(lock.withLock { uploadCount } == 30)
+        #expect(lock.withLock { receivedPrecomputedHashes } == 30)
+        // Throttled status notifications must be far fewer than 30 per-file ticks!
+        #expect(lock.withLock { observerCalls } < 15)
+
+        // Verify persisted stat() cache (size + mtime) was stored for every file
+        let states = try db.listMirrorFileStates(ruleID: rule.id)
+        #expect(states.count == 30)
+        #expect(states.allSatisfy { $0.lastLocalSize != nil && $0.lastLocalMtime != nil })
+
+        // Verify NO duplicate subfolders were created under concurrent uploads
+        let createdSubfolders = try db.listFolders(parentID: cloudRoot.id)
+        #expect(createdSubfolders.count == 3)
+
+        // 2. Simulate full app restart with brand-new MirrorEngine (empty in-memory fingerprint cache!)
+        lock.withLock { uploadCount = 0 }
+        let engine2 = MirrorEngine(database: db, syncFileWithHashHandler: makeHandler())
+        await engine2.reconcileRule(rule)
+        await engine2.stopAll()
+
+        // Persisted stat() fast-path MUST skip all 30 unchanged files with ZERO uploads!
+        #expect(lock.withLock { uploadCount } == 0)
+    }
 }
 

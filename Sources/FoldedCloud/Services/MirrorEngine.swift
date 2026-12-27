@@ -23,12 +23,23 @@ public struct MirrorRuntimeStatus: Sendable, Equatable {
 public actor MirrorEngine {
     /// Uploads a local file into the mirror's cloud folder subtree, returning the saved `FileRecord` if successful.
     public typealias SyncFileHandler = @Sendable (_ localURL: URL, _ rule: MirrorRuleRecord, _ relativeSubpath: String) async -> FileRecord?
+    /// Extended upload handler that receives a precomputed SHA-256 to eliminate double disk hashing.
+    public typealias SyncFileWithHashHandler = @Sendable (_ localURL: URL, _ rule: MirrorRuleRecord, _ relativeSubpath: String, _ precomputedSHA256: String?) async -> FileRecord?
     /// Downloads a cloud `FileRecord` directly to `destinationURL`, returning `true` on success.
     public typealias DownloadFileHandler = @Sendable (_ file: FileRecord, _ destinationURL: URL) async -> Bool
 
-    private struct LocalFingerprint: Equatable {
+    private struct LocalFingerprint: Equatable, Sendable {
         let size: Int64
         let modifiedTime: TimeInterval
+
+        func matchesPersisted(_ saved: MirrorFileStateRecord?) -> Bool {
+            guard let saved,
+                  let savedSize = saved.lastLocalSize,
+                  let savedMtime = saved.lastLocalMtime else {
+                return false
+            }
+            return savedSize == size && abs(savedMtime - modifiedTime) < 0.001
+        }
     }
 
     private struct FSEventItem: Sendable {
@@ -104,8 +115,9 @@ public actor MirrorEngine {
     }
 
     private let database: DatabaseManager
-    private let syncFileHandler: SyncFileHandler
+    private let syncFileWithHashHandler: SyncFileWithHashHandler
     private let downloadFileHandler: DownloadFileHandler?
+    private let maxConcurrentSyncFiles: Int = 3
     private var activeStreams: [String: StreamBox] = [:]
     private var debounceTasks: [String: Task<Void, Never>] = [:]
     private var scanTasks: [String: Task<Void, Never>] = [:]
@@ -114,6 +126,7 @@ public actor MirrorEngine {
     private var lastSyncedFingerprints: [String: LocalFingerprint] = [:]
     private var suppressedCanonicalPaths: [String: Date] = [:]
     private var statusObserver: (@Sendable () async -> Void)?
+    private var lastStatusNotifyAt: CFAbsoluteTime = 0
 
     public init(
         database: DatabaseManager,
@@ -121,7 +134,19 @@ public actor MirrorEngine {
         downloadFileHandler: DownloadFileHandler? = nil
     ) {
         self.database = database
-        self.syncFileHandler = syncFileHandler
+        self.syncFileWithHashHandler = { localURL, rule, relativeSubpath, _ in
+            await syncFileHandler(localURL, rule, relativeSubpath)
+        }
+        self.downloadFileHandler = downloadFileHandler
+    }
+
+    public init(
+        database: DatabaseManager,
+        syncFileWithHashHandler: @escaping SyncFileWithHashHandler,
+        downloadFileHandler: DownloadFileHandler? = nil
+    ) {
+        self.database = database
+        self.syncFileWithHashHandler = syncFileWithHashHandler
         self.downloadFileHandler = downloadFileHandler
     }
 
@@ -262,59 +287,166 @@ public actor MirrorEngine {
     public func reconcileRule(_ rule: MirrorRuleRecord) async {
         guard FileManager.default.fileExists(atPath: rule.localPath),
               !SafePathValidator.isSymbolicLink(atPath: rule.localPath) else {
-            setStatus(ruleID: rule.id, .missing)
+            setStatus(ruleID: rule.id, .missing, force: true)
             return
         }
         guard !isCloudFolderTrashedOrMissing(folderID: rule.remoteFolderID) else {
             if activeStreams[rule.id] != nil {
                 stopWatching(ruleID: rule.id)
             }
-            setStatus(ruleID: rule.id, .cloudTrashed)
+            setStatus(ruleID: rule.id, .cloudTrashed, force: true)
             return
         }
 
         let rootURL = URL(fileURLWithPath: rule.localPath)
+        let rootPath = rule.localPath
         let patterns = rule.parsedIgnorePatterns
+        let db = self.database
+        let cachedFingerprints = self.lastSyncedFingerprints
 
-        // 1. Enumerate local regular files -> map by relative Unix subpath
-        let localURLs = Self.collectRegularFiles(under: rootURL)
-            .filter { !shouldIgnore(path: $0.path, patterns: patterns) }
-        var localByRelPath: [String: URL] = [:]
-        for url in localURLs {
-            let rel = relativeSubpath(of: url.path, root: rule.localPath)
-            localByRelPath[rel] = url
+        // 1. Offload directory enumeration, SQLite subtree load, and stat() fast-path filtering
+        //    to a utility background thread (Apple Silicon E-cores) so neither UI nor MirrorEngine actor blocks!
+        struct PendingWorkItem: Sendable {
+            let relPath: String
+            let localURL: URL?
+            let localFP: LocalFingerprint?
+            let cloudEntry: DatabaseManager.SubtreeFileEntry?
+            let savedState: MirrorFileStateRecord?
         }
 
-        // 2. Enumerate cloud subtree files -> map by relative Unix subpath
-        var cloudByRelPath: [String: DatabaseManager.SubtreeFileEntry] = [:]
-        if let cloudEntries = try? database.listSubtreeFiles(inFolderID: rule.remoteFolderID) {
-            for entry in cloudEntries where !shouldIgnore(path: entry.relPath, patterns: patterns) {
-                cloudByRelPath[entry.relPath] = entry
+        let scanPlan = await Task.detached(priority: .utility) { () -> (totalCount: Int, pending: [PendingWorkItem], refreshedFingerprints: [String: LocalFingerprint]) in
+            let localURLs = Self.collectRegularFiles(under: rootURL)
+                .filter { !Self.shouldIgnorePath($0.path, patterns: patterns) }
+            var localByRelPath: [String: URL] = [:]
+            localByRelPath.reserveCapacity(localURLs.count)
+            for url in localURLs {
+                let rel = Self.computeRelativeSubpath(of: url.path, root: rootPath)
+                localByRelPath[rel] = url
             }
+
+            var cloudByRelPath: [String: DatabaseManager.SubtreeFileEntry] = [:]
+            if let cloudEntries = try? db.listSubtreeFiles(inFolderID: rule.remoteFolderID) {
+                cloudByRelPath.reserveCapacity(cloudEntries.count)
+                for entry in cloudEntries where !Self.shouldIgnorePath(entry.relPath, patterns: patterns) {
+                    cloudByRelPath[entry.relPath] = entry
+                }
+            }
+
+            var savedStatesByRelPath: [String: MirrorFileStateRecord] = [:]
+            if let states = try? db.listMirrorFileStates(ruleID: rule.id) {
+                savedStatesByRelPath.reserveCapacity(states.count)
+                for st in states {
+                    savedStatesByRelPath[st.relPath] = st
+                }
+            }
+
+            let allRelPaths = Set(localByRelPath.keys).union(cloudByRelPath.keys).sorted()
+            var pending: [PendingWorkItem] = []
+            var refreshedFPs: [String: LocalFingerprint] = [:]
+
+            for relPath in allRelPaths {
+                if Task.isCancelled { break }
+                let localURL = localByRelPath[relPath]
+                let cloudEntry = cloudByRelPath[relPath]
+                let savedState = savedStatesByRelPath[relPath]
+
+                if let localURL, let cloudFile = cloudEntry?.file,
+                   let fp = Self.readFingerprint(atPath: localURL.path) {
+                    let key = "\(rule.id)::\(Self.canonicalPath(localURL.path))"
+                    let cloudUnchanged = savedState?.lastFileID == cloudFile.id
+                        && (cloudFile.sha256 == nil || savedState?.lastSHA256 == cloudFile.sha256)
+                    if cloudUnchanged && (cachedFingerprints[key] == fp || fp.matchesPersisted(savedState)) {
+                        refreshedFPs[key] = fp
+                        continue
+                    }
+                    pending.append(PendingWorkItem(
+                        relPath: relPath,
+                        localURL: localURL,
+                        localFP: fp,
+                        cloudEntry: cloudEntry,
+                        savedState: savedState
+                    ))
+                } else {
+                    let fp = localURL.flatMap { Self.readFingerprint(atPath: $0.path) }
+                    pending.append(PendingWorkItem(
+                        relPath: relPath,
+                        localURL: localURL,
+                        localFP: fp,
+                        cloudEntry: cloudEntry,
+                        savedState: savedState
+                    ))
+                }
+            }
+            return (allRelPaths.count, pending, refreshedFPs)
+        }.value
+
+        for (k, v) in scanPlan.refreshedFingerprints {
+            lastSyncedFingerprints[k] = v
         }
 
-        // 3. Union of all relative paths
-        let allRelPaths = Set(localByRelPath.keys).union(cloudByRelPath.keys).sorted()
+        if scanPlan.pending.isEmpty {
+            if !Task.isCancelled {
+                try? database.updateMirrorSyncTimestamp(id: rule.id)
+                let finalState: MirrorRuntimeStatus = isWatching(ruleID: rule.id)
+                    ? MirrorRuntimeStatus(state: .watching, detail: L10n.tr("mirror.status.watching"), pendingCount: 0)
+                    : .paused
+                setStatus(ruleID: rule.id, finalState, force: true)
+            }
+            return
+        }
+
         setStatus(
             ruleID: rule.id,
-            MirrorRuntimeStatus(state: .syncing, detail: L10n.tr("mirror.status.checkingFiles", Int64(allRelPaths.count)), pendingCount: allRelPaths.count)
+            MirrorRuntimeStatus(
+                state: .syncing,
+                detail: L10n.tr("mirror.status.checkingFiles", Int64(scanPlan.pending.count)),
+                pendingCount: scanPlan.pending.count
+            ),
+            force: true
         )
 
-        var remaining = allRelPaths.count
-        for relPath in allRelPaths {
-            if Task.isCancelled { break }
-            await reconcileSinglePath(
-                relPath: relPath,
-                localURL: localByRelPath[relPath],
-                cloudEntry: cloudByRelPath[relPath],
-                rule: rule
-            )
-            remaining -= 1
-            if remaining > 0 {
-                setStatus(
-                    ruleID: rule.id,
-                    MirrorRuntimeStatus(state: .syncing, detail: L10n.tr("mirror.status.syncingRemaining", Int64(remaining)), pendingCount: remaining)
-                )
+        // 2. Process changed/new files with bounded concurrency (keeps Telegram upload pipe full without spiking CPU!)
+        let totalPending = scanPlan.pending.count
+        var remaining = totalPending
+        let concurrency = max(1, min(maxConcurrentSyncFiles, totalPending))
+
+        await withTaskGroup(of: Void.self) { group in
+            var nextIdx = 0
+
+            func enqueueNext() {
+                guard !Task.isCancelled, nextIdx < totalPending else { return }
+                let item = scanPlan.pending[nextIdx]
+                nextIdx += 1
+                group.addTask(priority: .utility) { [weak self] in
+                    guard let self, !Task.isCancelled else { return }
+                    await self.reconcileSinglePath(
+                        relPath: item.relPath,
+                        localURL: item.localURL,
+                        localFP: item.localFP,
+                        cloudEntry: item.cloudEntry,
+                        savedState: item.savedState,
+                        rule: rule
+                    )
+                }
+            }
+
+            for _ in 0..<concurrency {
+                enqueueNext()
+            }
+            while await group.next() != nil {
+                remaining -= 1
+                if remaining > 0 {
+                    setStatus(
+                        ruleID: rule.id,
+                        MirrorRuntimeStatus(
+                            state: .syncing,
+                            detail: L10n.tr("mirror.status.syncingRemaining", Int64(remaining)),
+                            pendingCount: remaining
+                        ),
+                        force: false
+                    )
+                }
+                enqueueNext()
             }
         }
 
@@ -323,7 +455,7 @@ public actor MirrorEngine {
             let finalState: MirrorRuntimeStatus = isWatching(ruleID: rule.id)
                 ? MirrorRuntimeStatus(state: .watching, detail: L10n.tr("mirror.status.watching"), pendingCount: 0)
                 : .paused
-            setStatus(ruleID: rule.id, finalState)
+            setStatus(ruleID: rule.id, finalState, force: true)
         }
     }
 
@@ -352,7 +484,9 @@ public actor MirrorEngine {
     private func reconcileSinglePath(
         relPath: String,
         localURL: URL?,
+        localFP: LocalFingerprint?,
         cloudEntry: DatabaseManager.SubtreeFileEntry?,
+        savedState: MirrorFileStateRecord?,
         rule: MirrorRuleRecord
     ) async {
         let rootURL = URL(fileURLWithPath: rule.localPath)
@@ -367,31 +501,43 @@ public actor MirrorEngine {
         guard !inFlightPaths.contains(key) else { return }
 
         // Fast-path skip when file exists locally, cloud matches stored state, and local fingerprint is unchanged
-        let savedState = try? database.fetchMirrorFileState(ruleID: rule.id, relPath: relPath)
-        if let localURL,
+        let effectiveState = savedState ?? (try? database.fetchMirrorFileState(ruleID: rule.id, relPath: relPath))
+        let effectiveFP = localFP ?? localURL.flatMap { Self.readFingerprint(atPath: $0.path) }
+        if localURL != nil,
            let cloudFile = cloudEntry?.file,
-           let fp = Self.readFingerprint(atPath: localURL.path),
-           lastSyncedFingerprints[key] == fp,
-           savedState?.lastFileID == cloudFile.id,
-           (cloudFile.sha256 == nil || savedState?.lastSHA256 == cloudFile.sha256) {
+           let fp = effectiveFP,
+           (lastSyncedFingerprints[key] == fp || fp.matchesPersisted(effectiveState)),
+           effectiveState?.lastFileID == cloudFile.id,
+           (cloudFile.sha256 == nil || effectiveState?.lastSHA256 == cloudFile.sha256) {
+            lastSyncedFingerprints[key] = fp
             return
         }
 
-        let localSHA: String? = localURL.flatMap { try? StreamChunker.computeSHA256(of: $0) }
+        inFlightPaths.insert(key)
+        defer { inFlightPaths.remove(key) }
+
+        // Offload SHA-256 disk read to a background utility thread (Apple Silicon E-cores) so MirrorEngine stays responsive!
+        let localSHA: String?
+        if let localURL {
+            localSHA = await Task.detached(priority: .utility) {
+                try? StreamChunker.computeSHA256(of: localURL)
+            }.value
+        } else {
+            localSHA = nil
+        }
+
         let action = MirrorReconciler.decide(
             syncMode: rule.syncMode,
             localSHA: localSHA,
             cloudExists: cloudEntry != nil,
             cloudSHA: cloudEntry?.file.sha256,
-            lastSyncedSHA: savedState?.lastSHA256
+            lastSyncedSHA: effectiveState?.lastSHA256
         )
-
-        inFlightPaths.insert(key)
-        defer { inFlightPaths.remove(key) }
 
         switch action {
         case .inSync:
-            if let localURL, let fp = Self.readFingerprint(atPath: localURL.path) {
+            let fp = localURL.flatMap { Self.readFingerprint(atPath: $0.path) } ?? effectiveFP
+            if let fp {
                 lastSyncedFingerprints[key] = fp
             }
             if let sha = localSHA ?? cloudEntry?.file.sha256 {
@@ -399,14 +545,17 @@ public actor MirrorEngine {
                     ruleID: rule.id,
                     relPath: relPath,
                     lastSHA256: sha,
-                    lastFileID: cloudEntry?.file.id
+                    lastFileID: cloudEntry?.file.id,
+                    lastLocalSize: fp?.size,
+                    lastLocalMtime: fp?.modifiedTime
                 ))
             }
 
         case .uploadLocal:
             guard let localURL else { return }
-            let uploaded = await syncFileHandler(localURL, rule, relPath)
-            if let fp = Self.readFingerprint(atPath: localURL.path) {
+            let uploaded = await syncFileWithHashHandler(localURL, rule, relPath, localSHA)
+            let fp = Self.readFingerprint(atPath: localURL.path) ?? effectiveFP
+            if let fp {
                 lastSyncedFingerprints[key] = fp
             }
             if let sha = uploaded?.sha256 ?? localSHA {
@@ -414,7 +563,9 @@ public actor MirrorEngine {
                     ruleID: rule.id,
                     relPath: relPath,
                     lastSHA256: sha,
-                    lastFileID: uploaded?.id ?? cloudEntry?.file.id
+                    lastFileID: uploaded?.id ?? cloudEntry?.file.id,
+                    lastLocalSize: fp?.size,
+                    lastLocalMtime: fp?.modifiedTime
                 ))
             }
 
@@ -437,16 +588,19 @@ public actor MirrorEngine {
             do {
                 suppressEvents(forPath: conflictURL.path)
                 try FileManager.default.copyItem(at: localURL, to: conflictURL)
-                if let conflictUploaded = await syncFileHandler(conflictURL, rule, conflictRelPath) {
+                if let conflictUploaded = await syncFileWithHashHandler(conflictURL, rule, conflictRelPath, localSHA) {
                     let cKey = "\(rule.id)::\(Self.canonicalPath(conflictURL.path))"
-                    if let cFP = Self.readFingerprint(atPath: conflictURL.path) {
+                    let cFP = Self.readFingerprint(atPath: conflictURL.path)
+                    if let cFP {
                         lastSyncedFingerprints[cKey] = cFP
                     }
                     try? database.upsertMirrorFileState(MirrorFileStateRecord(
                         ruleID: rule.id,
                         relPath: conflictRelPath,
                         lastSHA256: conflictUploaded.sha256 ?? localSHA,
-                        lastFileID: conflictUploaded.id
+                        lastFileID: conflictUploaded.id,
+                        lastLocalSize: cFP?.size,
+                        lastLocalMtime: cFP?.modifiedTime
                     ))
                 }
             } catch {
@@ -506,15 +660,25 @@ public actor MirrorEngine {
         }
 
         let key = "\(rule.id)::\(Self.canonicalPath(safeTarget.path))"
-        if let fp = Self.readFingerprint(atPath: safeTarget.path) {
+        let fp = Self.readFingerprint(atPath: safeTarget.path)
+        if let fp {
             lastSyncedFingerprints[key] = fp
         }
-        let downloadedSHA = file.sha256 ?? (try? StreamChunker.computeSHA256(of: safeTarget))
+        let downloadedSHA: String?
+        if let knownSHA = file.sha256 {
+            downloadedSHA = knownSHA
+        } else {
+            downloadedSHA = await Task.detached(priority: .utility) {
+                try? StreamChunker.computeSHA256(of: safeTarget)
+            }.value
+        }
         try? database.upsertMirrorFileState(MirrorFileStateRecord(
             ruleID: rule.id,
             relPath: relPath,
             lastSHA256: downloadedSHA,
-            lastFileID: file.id
+            lastFileID: file.id,
+            lastLocalSize: fp?.size,
+            lastLocalMtime: fp?.modifiedTime
         ))
         return true
     }
@@ -542,14 +706,19 @@ public actor MirrorEngine {
         scanTasks.removeValue(forKey: ruleID)
     }
 
-    private func setStatus(ruleID: String, _ status: MirrorRuntimeStatus) {
+    private func setStatus(ruleID: String, _ status: MirrorRuntimeStatus, force: Bool = true) {
         activeStatuses[ruleID] = status
-        notifyStatusChanged()
+        notifyStatusChanged(force: force)
     }
 
-    private func notifyStatusChanged() {
+    private func notifyStatusChanged(force: Bool = true) {
         guard let obs = statusObserver else { return }
-        Task { await obs() }
+        let now = CFAbsoluteTimeGetCurrent()
+        if !force && (now - lastStatusNotifyAt) < 0.4 {
+            return
+        }
+        lastStatusNotifyAt = now
+        Task(priority: .utility) { await obs() }
     }
 
     private static func collectRegularFiles(under rootURL: URL) -> [URL] {
@@ -646,21 +815,22 @@ public actor MirrorEngine {
 
         let url = URL(fileURLWithPath: path)
         let rel = relativeSubpath(of: path, root: rule.localPath)
-        let localSHA = try? StreamChunker.computeSHA256(of: url)
-        let uploaded = await syncFileHandler(url, rule, rel)
+        let localSHA = await Task.detached(priority: .utility) {
+            try? StreamChunker.computeSHA256(of: url)
+        }.value
+        let uploaded = await syncFileWithHashHandler(url, rule, rel, localSHA)
 
-        if let updatedFP = Self.readFingerprint(atPath: path) {
-            lastSyncedFingerprints[key] = updatedFP
-        } else {
-            lastSyncedFingerprints[key] = fp
-        }
+        let finalFP = Self.readFingerprint(atPath: path) ?? fp
+        lastSyncedFingerprints[key] = finalFP
 
         if let sha = uploaded?.sha256 ?? localSHA {
             try? database.upsertMirrorFileState(MirrorFileStateRecord(
                 ruleID: rule.id,
                 relPath: rel,
                 lastSHA256: sha,
-                lastFileID: uploaded?.id
+                lastFileID: uploaded?.id,
+                lastLocalSize: finalFP.size,
+                lastLocalMtime: finalFP.modifiedTime
             ))
         }
     }
@@ -683,6 +853,10 @@ public actor MirrorEngine {
     }
 
     private nonisolated func relativeSubpath(of fullPath: String, root: String) -> String {
+        Self.computeRelativeSubpath(of: fullPath, root: root)
+    }
+
+    private static func computeRelativeSubpath(of fullPath: String, root: String) -> String {
         let resolvedFull = Self.canonicalPath(fullPath)
         let resolvedRoot = Self.canonicalPath(root)
         let normalizedRoot = resolvedRoot.hasSuffix("/") ? resolvedRoot : resolvedRoot + "/"
@@ -693,6 +867,10 @@ public actor MirrorEngine {
     }
 
     private nonisolated func shouldIgnore(path: String, patterns: [String]) -> Bool {
+        Self.shouldIgnorePath(path, patterns: patterns)
+    }
+
+    private static func shouldIgnorePath(_ path: String, patterns: [String]) -> Bool {
         let url = URL(fileURLWithPath: path)
         let components = url.pathComponents
         let fileName = url.lastPathComponent

@@ -85,6 +85,7 @@ public final class AppModel {
     public var mirrorRules: [MirrorRuleRecord] = []
     public var mirrorRuntimeStatuses: [String: MirrorRuntimeStatus] = [:]
     public var mirrorFolderStats: [String: DatabaseManager.FolderStats] = [:]
+    public var mirrorCloudDisplayNames: [String: String] = [:]
 
     // Settings & Telemetry
     public var maxConcurrentChunks: Int = 3
@@ -106,6 +107,8 @@ public final class AppModel {
     private var activeAppObserver: NSObjectProtocol?
     private var attemptedThumbnailIDs: Set<String> = []
     private var hasShutDown: Bool = false
+    private var daemonReloadTask: Task<Void, Never>?
+    private let mirrorFolderLock = NSLock()
 
     public init() {
         let cfg = AppConfiguration.fromBundle()
@@ -151,9 +154,14 @@ public final class AppModel {
 
         self.mirrorEngine = MirrorEngine(
             database: db,
-            syncFileHandler: { [weak self] localURL, rule, relativeSubpath in
+            syncFileWithHashHandler: { [weak self] localURL, rule, relativeSubpath, precomputedSHA256 in
                 guard let self else { return nil }
-                return await self.handleMirroredFileUpload(localURL: localURL, rule: rule, relativeSubpath: relativeSubpath)
+                return await self.handleMirroredFileUpload(
+                    localURL: localURL,
+                    rule: rule,
+                    relativeSubpath: relativeSubpath,
+                    precomputedSHA256: precomputedSHA256
+                )
             },
             downloadFileHandler: { [weak self] file, destinationURL in
                 guard let self else { return false }
@@ -196,9 +204,7 @@ public final class AppModel {
         }
 
         await mirrorEngine.setStatusObserver { [weak self] in
-            Task { @MainActor in
-                self?.reloadMirrors()
-            }
+            self?.scheduleDaemonStateReload()
         }
 
         // Start App Group IPC server so FoldedFileProvider.appex communicates reliably with our daemon
@@ -585,6 +591,9 @@ public final class AppModel {
         mirrorRules = []
         mirrorRuntimeStatuses = [:]
         mirrorFolderStats = [:]
+        mirrorCloudDisplayNames = [:]
+        daemonReloadTask?.cancel()
+        daemonReloadTask = nil
         transfers = []
         attemptedThumbnailIDs.removeAll()
         reloadStats()
@@ -858,32 +867,99 @@ public final class AppModel {
 
     // MARK: - Telemetry & Mirrors
 
+    /// Coalesced off-MainActor state refresh used during rapid mirror/transfer bursts so SQLite queries
+    /// never block UI scrolling, clicks, or animations.
+    public nonisolated func scheduleDaemonStateReload(debounceMilliseconds: Int = 400) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.daemonReloadTask?.cancel()
+            self.daemonReloadTask = Task(priority: .utility) { [weak self] in
+                try? await Task.sleep(for: .milliseconds(debounceMilliseconds))
+                guard !Task.isCancelled, let self else { return }
+                await self.performOffMainDaemonReload()
+            }
+        }
+    }
+
     public func reloadDaemonState() {
-        reloadStats()
-        reloadMirrors()
+        daemonReloadTask?.cancel()
+        daemonReloadTask = Task(priority: .utility) { [weak self] in
+            guard let self else { return }
+            await self.performOffMainDaemonReload()
+        }
     }
 
     public func reloadStats() {
-        storageStats = (try? database.fetchStorageStats()) ?? storageStats
+        let db = self.database
+        Task.detached(priority: .utility) { [weak self] in
+            guard let stats = try? db.fetchStorageStats() else { return }
+            await MainActor.run { [weak self] in
+                self?.storageStats = stats
+            }
+        }
     }
 
     public func reloadMirrors() {
-        mirrorRules = (try? database.listMirrorRules()) ?? []
-        var stats: [String: DatabaseManager.FolderStats] = [:]
-        for rule in mirrorRules {
-            if let st = try? database.fetchFolderStats(folderID: rule.remoteFolderID) {
-                stats[rule.id] = st
+        let db = self.database
+        let engine = self.mirrorEngine
+        Task.detached(priority: .utility) { [weak self] in
+            let rules = (try? db.listMirrorRules()) ?? []
+            var stats: [String: DatabaseManager.FolderStats] = [:]
+            var displayNames: [String: String] = [:]
+            for rule in rules {
+                if let st = try? db.fetchFolderStats(folderID: rule.remoteFolderID) {
+                    stats[rule.id] = st
+                }
+                if let chain = try? db.folderPath(for: rule.remoteFolderID), !chain.isEmpty {
+                    displayNames[rule.remoteFolderID] = chain.map(\.name).joined(separator: " / ")
+                }
             }
-        }
-        mirrorFolderStats = stats
-
-        Task {
             var runtimes: [String: MirrorRuntimeStatus] = [:]
-            for rule in mirrorRules {
-                runtimes[rule.id] = await mirrorEngine.runtimeStatus(for: rule.id)
+            if let engine {
+                for rule in rules {
+                    runtimes[rule.id] = await engine.runtimeStatus(for: rule.id)
+                }
             }
-            self.mirrorRuntimeStatuses = runtimes
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                if self.mirrorRules != rules { self.mirrorRules = rules }
+                if self.mirrorFolderStats != stats { self.mirrorFolderStats = stats }
+                if self.mirrorCloudDisplayNames != displayNames { self.mirrorCloudDisplayNames = displayNames }
+                if self.mirrorRuntimeStatuses != runtimes { self.mirrorRuntimeStatuses = runtimes }
+            }
         }
+    }
+
+    private func performOffMainDaemonReload() async {
+        let db = self.database
+        let engine = self.mirrorEngine
+        let snapshot = await Task.detached(priority: .utility) { () -> (StorageStats?, [MirrorRuleRecord], [String: DatabaseManager.FolderStats], [String: String], [String: MirrorRuntimeStatus]) in
+            let storageStats = try? db.fetchStorageStats()
+            let rules = (try? db.listMirrorRules()) ?? []
+            var folderStats: [String: DatabaseManager.FolderStats] = [:]
+            var displayNames: [String: String] = [:]
+            for rule in rules {
+                if let st = try? db.fetchFolderStats(folderID: rule.remoteFolderID) {
+                    folderStats[rule.id] = st
+                }
+                if let chain = try? db.folderPath(for: rule.remoteFolderID), !chain.isEmpty {
+                    displayNames[rule.remoteFolderID] = chain.map(\.name).joined(separator: " / ")
+                }
+            }
+            var runtimes: [String: MirrorRuntimeStatus] = [:]
+            if let engine {
+                for rule in rules {
+                    runtimes[rule.id] = await engine.runtimeStatus(for: rule.id)
+                }
+            }
+            return (storageStats, rules, folderStats, displayNames, runtimes)
+        }.value
+
+        if let st = snapshot.0, self.storageStats != st { self.storageStats = st }
+        if self.mirrorRules != snapshot.1 { self.mirrorRules = snapshot.1 }
+        if self.mirrorFolderStats != snapshot.2 { self.mirrorFolderStats = snapshot.2 }
+        if self.mirrorCloudDisplayNames != snapshot.3 { self.mirrorCloudDisplayNames = snapshot.3 }
+        if self.mirrorRuntimeStatuses != snapshot.4 { self.mirrorRuntimeStatuses = snapshot.4 }
     }
 
     public struct CloudFolderChoice: Identifiable, Hashable, Sendable {
@@ -1052,37 +1128,49 @@ public final class AppModel {
         }
     }
 
-    private func handleMirroredFileUpload(localURL: URL, rule: MirrorRuleRecord, relativeSubpath: String) async -> FileRecord? {
+    private nonisolated func ensureMirrorTargetFolderID(rootFolderID: String, relativeSubpath: String) -> String {
         let components = relativeSubpath.split(separator: "/").map(String.init)
-        var targetFolderID = rule.remoteFolderID
-        if components.count > 1 {
-            for dirName in components.dropLast() {
-                if let existing = (try? database.listFolders(parentID: targetFolderID))?.first(where: { $0.name == dirName }) {
-                    targetFolderID = existing.id
-                } else if let created = try? database.saveFolder(FolderRecord(name: dirName, parentID: targetFolderID)) {
-                    targetFolderID = created.id
-                }
+        guard components.count > 1 else { return rootFolderID }
+        mirrorFolderLock.lock()
+        defer { mirrorFolderLock.unlock() }
+        var targetFolderID = rootFolderID
+        for dirName in components.dropLast() {
+            if let existing = (try? database.listFolders(parentID: targetFolderID))?.first(where: { $0.name == dirName }) {
+                targetFolderID = existing.id
+            } else if let created = try? database.saveFolder(FolderRecord(name: dirName, parentID: targetFolderID)) {
+                targetFolderID = created.id
             }
         }
+        return targetFolderID
+    }
+
+    private nonisolated func handleMirroredFileUpload(
+        localURL: URL,
+        rule: MirrorRuleRecord,
+        relativeSubpath: String,
+        precomputedSHA256: String?
+    ) async -> FileRecord? {
+        let targetFolderID = ensureMirrorTargetFolderID(rootFolderID: rule.remoteFolderID, relativeSubpath: relativeSubpath)
         let uploaded = try? await transferEngine.uploadFile(
             sourceURL: localURL,
             folderID: targetFolderID,
             keepVersionHistory: rule.keepHistory,
             skipIfUnchanged: true,
+            precomputedSHA256: precomputedSHA256,
             priority: .mirror
         )
-        reloadDaemonState()
+        scheduleDaemonStateReload()
         return uploaded
     }
 
-    private func handleMirroredFileDownload(file: FileRecord, destinationURL: URL) async -> Bool {
+    private nonisolated func handleMirroredFileDownload(file: FileRecord, destinationURL: URL) async -> Bool {
         do {
             _ = try await transferEngine.downloadFile(
                 fileID: file.id,
                 destinationURL: destinationURL,
                 priority: .mirror
             )
-            reloadStats()
+            scheduleDaemonStateReload()
             return true
         } catch {
             return false

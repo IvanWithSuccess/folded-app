@@ -189,7 +189,7 @@ struct MirrorsView: View {
         let runtime = model.mirrorRuntimeStatuses[rule.id] ?? (rule.enabled ? MirrorRuntimeStatus(state: .watching, detail: L10n.tr("mirror.status.watching"), pendingCount: 0) : .paused)
         let stats = model.mirrorFolderStats[rule.id]
         let folderName = URL(fileURLWithPath: rule.localPath).lastPathComponent
-        let cloudName = model.cloudFolderDisplayName(for: rule.remoteFolderID)
+        let cloudName = model.mirrorCloudDisplayNames[rule.remoteFolderID] ?? L10n.tr("common.cloudFolder")
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 12) {

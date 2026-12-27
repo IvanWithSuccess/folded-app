@@ -3,6 +3,14 @@
 All notable changes to **Folded Cloud (macOS · Swift)** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versioning adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.0.5] — 2026-12-28
+
+### Performance
+- **Zero-MainActor-Blocking Mirror Sync:** Moved `AppModel.handleMirroredFileUpload` / `handleMirroredFileDownload`, mirror folder enumeration, SQLite stats/mirror queries, and SHA-256 hashing completely off `@MainActor` onto background `.utility` threads (Apple Silicon Efficiency Cores), and removed synchronous SQLite calls from `MirrorsView.body`.
+- **Eliminated Double SHA-256 Hashing & Added Persistent `stat()` Fast-Path (`v6_mirror_stat_cache`):** `MirrorEngine` now computes SHA-256 once off-actor and forwards `precomputedSHA256` directly to `TransferEngine.uploadFile`, while persisting `(last_local_size, last_local_mtime)` in `mirror_file_state` so unchanged files skip in microseconds across app restarts without disk reads.
+- **Pipelined Bounded Concurrency for Mirror Uploads:** `MirrorEngine.reconcileRule` now uploads up to 3 files concurrently with lock-serialized cloud subfolder creation, maintaining high Telegram upload throughput without spiking CPU or RAM.
+- **UI, Progress & Finder Signal Coalescing:** Throttled `TransferEngine` progress updates (~150 ms inside `ChunkProgressBox`), `MirrorEngine` counter notifications (~400 ms), `AppModel` daemon state reloads (~400 ms), and `FileProviderRegistrar.scheduleSignalChanges()` (~450 ms) for mirror bursts, while skipping redundant `cache/` copying for local mirror files and optimizing `DatabaseManager.listSubtreeFiles` to eliminate N+1 version-count SQL queries.
+
 ## [2.0.4] — 2026-12-28
 
 ### Fixed
