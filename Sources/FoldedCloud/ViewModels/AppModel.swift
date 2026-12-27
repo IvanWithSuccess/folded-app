@@ -276,6 +276,28 @@ public final class AppModel {
         Task { await shutdownAsync() }
     }
 
+    private func runBoundedShutdown(maxMilliseconds: Int) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            final class OnceFlag: @unchecked Sendable {
+                var resumed = false
+            }
+            let flag = OnceFlag()
+            let finish: @MainActor () -> Void = {
+                guard !flag.resumed else { return }
+                flag.resumed = true
+                continuation.resume()
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(maxMilliseconds))
+                finish()
+            }
+            Task { @MainActor in
+                await self.shutdownAsync()
+                finish()
+            }
+        }
+    }
+
     public func configureManualAPICredentials(apiID: Int, apiHash: String) async {
         try? database.setSetting(key: "telegram_api_id", value: String(apiID))
         try? database.setSetting(key: "telegram_api_hash", value: apiHash)
@@ -1158,8 +1180,26 @@ public final class AppModel {
                 }
             )
             updateState = .installing(update: update)
+
+            // 1. Close modal update sheet FIRST — macOS AppKit silently ignores NSApp.terminate(nil)
+            //    while any modal sheet is attached to a window!
+            showUpdateSheet = false
+            for win in NSApp.windows {
+                for sheet in win.sheets {
+                    win.endSheet(sheet)
+                }
+                win.orderOut(nil)
+            }
+
+            // 2. Cleanly shut down Finder domain, IPC, FSEvents, and TDLib (capped at 1.5s)
+            //    BEFORE launching the swap script so the new instance never contends on TDLib locks.
+            await runBoundedShutdown(maxMilliseconds: 1500)
+
+            // 3. Launch detached atomic swap & relaunch helper, then exit guaranteed within 0.5s
             try await updater.launchSwapHelperAndPrepareQuit(stagedAppURL: stagedApp)
-            // Cleanly terminate so the swap helper replaces the bundle and relaunches the new version
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                Darwin.exit(0)
+            }
             NSApp.terminate(nil)
         } catch {
             updateState = .available(update)

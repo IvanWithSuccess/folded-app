@@ -3,6 +3,13 @@
 All notable changes to **Folded Cloud (macOS · Swift)** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versioning adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.0.3] — 2026-12-27
+
+### Fixed
+- **Auto-Updater Clean Shutdown & Relaunch:** Dismisses modal sheets before calling `NSApp.terminate(nil)` (which macOS AppKit otherwise ignores while a sheet is open), cleanly shuts down Finder/IPC/TDLib before spawning the swap helper, guarantees exit before replacing the `.app` bundle, and removes `/usr/bin/open -n` so updates never leave a hung process or spawn a duplicate second Menu Bar instance.
+- **Single-Instance Guard:** Prevents launching a second `Folded Cloud` process (and duplicate Menu Bar icon) if one is already running, activating the existing instance instead.
+- **Update Sheet Polish:** Strips GitHub auto-generated HTML comments, renders Markdown release notes cleanly, and prevents button label truncation (`Update and Relaunch`).
+
 ## [2.0.2] — 2026-12-27
 
 ### Fixed

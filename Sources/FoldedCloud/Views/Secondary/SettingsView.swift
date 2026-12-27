@@ -1030,7 +1030,7 @@ private struct UpdateDetailsSheet: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.secondary)
                 ScrollView {
-                    Text(update.releaseNotes)
+                    Text(Self.formattedReleaseNotes(update.releaseNotes))
                         .font(.system(size: 12.5))
                         .foregroundStyle(.primary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1075,29 +1075,72 @@ private struct UpdateDetailsSheet: View {
                     model.skipAvailableUpdate()
                 }
                 .buttonStyle(.bordered)
+                .fixedSize(horizontal: true, vertical: false)
                 .disabled(model.updateState.isBusy)
 
                 Button("GitHub") {
                     NSWorkspace.shared.open(update.releasePageURL)
                 }
                 .buttonStyle(.bordered)
+                .fixedSize(horizontal: true, vertical: false)
 
-                Spacer()
+                Spacer(minLength: 12)
 
                 Button(L10n.tr("common.later")) {
                     dismiss()
                 }
                 .buttonStyle(.bordered)
+                .fixedSize(horizontal: true, vertical: false)
                 .disabled(model.updateState.isBusy)
 
                 Button(update.canAutoInstall ? L10n.tr("settings.updateAndRelaunch") : L10n.tr("settings.downloadOnGitHub")) {
                     Task { await model.installAvailableUpdate() }
                 }
                 .buttonStyle(.borderedProminent)
+                .fixedSize(horizontal: true, vertical: false)
                 .disabled(model.updateState.isBusy)
             }
         }
         .padding(22)
-        .frame(width: 490)
+        .frame(minWidth: 540)
+    }
+
+    private static func formattedReleaseNotes(_ raw: String) -> AttributedString {
+        // Strip HTML comments (e.g. GitHub's "<!-- Release notes generated using ... -->")
+        let withoutComments = raw.replacingOccurrences(
+            of: "<!--([\\s\\S]*?)-->",
+            with: "",
+            options: .regularExpression
+        )
+        // Normalize markdown headings ("### Title" -> "**Title**") and blockquotes ("> text" -> "text")
+        // so inline Markdown rendering presents crisp, readable paragraphs.
+        let normalizedLines = withoutComments
+            .components(separatedBy: .newlines)
+            .map { line -> String in
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("### ") {
+                    return "**\(trimmed.dropFirst(4))**"
+                } else if trimmed.hasPrefix("## ") {
+                    return "**\(trimmed.dropFirst(3))**"
+                } else if trimmed.hasPrefix("# ") {
+                    return "**\(trimmed.dropFirst(2))**"
+                } else if trimmed.hasPrefix("> ") {
+                    return String(trimmed.dropFirst(2))
+                }
+                return line
+            }
+            .joined(separator: "\n")
+            .replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if let parsed = try? AttributedString(
+            markdown: normalizedLines,
+            options: AttributedString.MarkdownParsingOptions(
+                interpretedSyntax: .inlineOnlyPreservingWhitespace
+            )
+        ) {
+            return parsed
+        }
+        return AttributedString(normalizedLines)
     }
 }

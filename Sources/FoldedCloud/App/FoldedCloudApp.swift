@@ -12,6 +12,17 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate, UNUserNotific
     private var didReplyToTerminate = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Single-instance guard: prevent duplicate Menu Bar icons & TDLib database lock contention
+        if let bundleID = Bundle.main.bundleIdentifier, bundleID == AppPaths.defaultBundleID {
+            let myPID = ProcessInfo.processInfo.processIdentifier
+            let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                .filter { $0.processIdentifier != myPID && !$0.isTerminated }
+            if let existing = others.first {
+                existing.activate(options: [.activateAllWindows])
+                Darwin.exit(0)
+            }
+        }
+
         UNUserNotificationCenter.current().delegate = self
 
         // Dynamically show Dock icon ONLY while the Setup/Preferences window is open;
@@ -71,8 +82,11 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate, UNUserNotific
             self.keyObserver = nil
         }
 
-        // Hide app windows immediately so UI disappears cleanly on Quit
+        // Dismiss any modal sheets & hide app windows immediately so UI disappears cleanly on Quit
         for win in NSApp.windows {
+            for sheet in win.sheets {
+                win.endSheet(sheet)
+            }
             win.orderOut(nil)
         }
 
@@ -95,6 +109,9 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate, UNUserNotific
         guard !didReplyToTerminate else { return }
         didReplyToTerminate = true
         NSApp.reply(toApplicationShouldTerminate: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            Darwin.exit(0)
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

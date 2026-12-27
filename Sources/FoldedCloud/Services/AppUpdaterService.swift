@@ -299,19 +299,35 @@ public actor AppUpdaterService {
         let script = """
         #!/bin/zsh
         set -euo pipefail
+        trap '' HUP
         OLD_PID="\(pid)"
         STAGED="\(Self.shellEscape(stagedAppPath))"
         TARGET="\(Self.shellEscape(targetAppPath))"
         BACKUP="\(Self.shellEscape(backupAppPath))"
         STAGING_ROOT="\(Self.shellEscape(stagingRoot.path))"
 
-        # Wait up to 15s for Folded Cloud to finish clean shutdown (disconnect Finder, flush SQLite/TDLib)
-        for _ in {1..150}; do
+        # Wait up to 8s for Folded Cloud to exit cleanly
+        for _ in {1..80}; do
           if ! kill -0 "$OLD_PID" 2>/dev/null; then
             break
           fi
           sleep 0.1
         done
+
+        # Escalate if the old process is still lingering so we NEVER swap under a live process
+        if kill -0 "$OLD_PID" 2>/dev/null; then
+          kill -TERM "$OLD_PID" 2>/dev/null || true
+          for _ in {1..20}; do
+            if ! kill -0 "$OLD_PID" 2>/dev/null; then
+              break
+            fi
+            sleep 0.1
+          done
+        fi
+        if kill -0 "$OLD_PID" 2>/dev/null; then
+          kill -KILL "$OLD_PID" 2>/dev/null || true
+          sleep 0.3
+        fi
 
         # Atomic rollback-safe swap
         rm -rf "$BACKUP"
@@ -321,7 +337,7 @@ public actor AppUpdaterService {
         if mv "$STAGED" "$TARGET"; then
           rm -rf "$BACKUP"
           /usr/bin/xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true
-          /usr/bin/open -n "$TARGET"
+          /usr/bin/open "$TARGET"
         else
           # Roll back on failure so user is NEVER left without the app
           if [ -d "$BACKUP" ]; then
@@ -337,9 +353,9 @@ public actor AppUpdaterService {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
         proc.arguments = [scriptURL.path]
-        proc.standardInput = nil
-        proc.standardOutput = nil
-        proc.standardError = nil
+        proc.standardInput = FileHandle.nullDevice
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
         try proc.run()
     }
 
