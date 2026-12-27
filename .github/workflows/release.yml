@@ -20,15 +20,12 @@ permissions:
   contents: write
 
 jobs:
-  verify:
-    name: Pre-Release Tests & Lean Proofs
-    runs-on: macos-15
+  verify-lean:
+    name: Verify Lean 4 Formal Proofs
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Run FoldedCore tests
-        run: swift test --package-path Packages/FoldedCore
 
       - name: Verify Lean 4 proofs
         run: |
@@ -42,14 +39,17 @@ jobs:
           fi
 
   build-and-release:
-    name: Build, Package & Publish GitHub Release
-    needs: verify
+    name: Test, Build, Package & Publish GitHub Release
+    needs: verify-lean
     runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Run FoldedCore tests (happy + adversarial)
+        run: swift test --package-path Packages/FoldedCore
 
       - name: Resolve version & tag metadata
         id: meta

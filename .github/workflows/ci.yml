@@ -18,7 +18,7 @@ concurrency:
 jobs:
   lean-proofs:
     name: Formal Verification (Lean 4)
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -37,8 +37,8 @@ jobs:
             exit 1
           fi
 
-  core-tests:
-    name: FoldedCore Unit & Security Tests
+  macos-build-and-tests:
+    name: macOS Core + App Tests & Release Build
     runs-on: macos-15
     steps:
       - name: Checkout repository
@@ -46,14 +46,6 @@ jobs:
 
       - name: Run FoldedCore test suite (happy + adversarial)
         run: swift test --package-path Packages/FoldedCore
-
-  app-build-and-tests:
-    name: macOS App Build & Tests
-    needs: [core-tests]
-    runs-on: macos-15
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
 
       - name: Install XcodeGen
         run: brew install xcodegen
