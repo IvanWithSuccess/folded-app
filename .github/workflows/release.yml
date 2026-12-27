@@ -41,7 +41,7 @@ jobs:
   build-and-release:
     name: Test, Build, Package & Publish GitHub Release
     needs: verify-lean
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -130,7 +130,9 @@ jobs:
               -project FoldedCloud.xcodeproj \
               -scheme FoldedCloud \
               -configuration Release \
-              -destination 'platform=macOS,arch=arm64' \
+              -destination 'generic/platform=macOS' \
+              ARCHS=arm64 \
+              ONLY_ACTIVE_ARCH=NO \
               -derivedDataPath build/DerivedData \
               CODE_SIGN_STYLE=Manual \
               CODE_SIGN_IDENTITY="${DEVELOPER_ID_IDENTITY}" \
@@ -142,7 +144,9 @@ jobs:
               -project FoldedCloud.xcodeproj \
               -scheme FoldedCloud \
               -configuration Release \
-              -destination 'platform=macOS,arch=arm64' \
+              -destination 'generic/platform=macOS' \
+              ARCHS=arm64 \
+              ONLY_ACTIVE_ARCH=NO \
               -derivedDataPath build/DerivedData \
               DEVELOPMENT_TEAM="" \
               CODE_SIGN_STYLE=Manual \
@@ -151,6 +155,7 @@ jobs:
               CODE_SIGNING_ALLOWED=YES \
               build
           fi
+          lipo -info "build/DerivedData/Build/Products/Release/Folded Cloud.app/Contents/MacOS/Folded Cloud"
 
       - name: Package DMG, Auto-Update ZIP & SHA256SUMS.txt
         run: |

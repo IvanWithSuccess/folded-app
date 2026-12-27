@@ -39,7 +39,7 @@ jobs:
 
   macos-build-and-tests:
     name: macOS Core + App Tests & Release Build
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -59,7 +59,7 @@ jobs:
             -project FoldedCloud.xcodeproj \
             -scheme FoldedCloud \
             -configuration Debug \
-            -destination 'platform=macOS,arch=arm64' \
+            -destination 'platform=macOS' \
             -only-testing:FoldedCloudTests \
             DEVELOPMENT_TEAM="" \
             CODE_SIGN_STYLE=Manual \
@@ -68,13 +68,15 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             test
 
-      - name: Verify Release build (all targets)
+      - name: Verify Release build (all targets, arm64)
         run: |
           xcodebuild \
             -project FoldedCloud.xcodeproj \
             -scheme FoldedCloud \
             -configuration Release \
-            -destination 'platform=macOS,arch=arm64' \
+            -destination 'generic/platform=macOS' \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
             DEVELOPMENT_TEAM="" \
             CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY="-" \
