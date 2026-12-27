@@ -395,6 +395,14 @@ struct AdversarialAndSecurityScenarioTests {
         let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
         #expect(perms == 0o700)
 
+        // Ad-hoc bare bundle IDs must NOT be treated as shareable Team-prefixed App Groups
+        #expect(AppPaths.hasValidAppGroupIdentifier("com.folded.cloud") == false)
+        #expect(AppPaths.hasValidAppGroupIdentifier("") == false)
+        #expect(AppPaths.hasValidAppGroupIdentifier("$(TeamIdentifierPrefix)com.folded.cloud") == false)
+        #expect(AppPaths.hasValidAppGroupIdentifier("ABCDE12345.com.folded.cloud") == true)
+        #expect(AppPaths.hasValidAppGroupIdentifier("group.com.folded.cloud") == true)
+        #expect(AppPaths.realHomeDirectoryURL().path.hasPrefix("/"))
+
         let db = try DatabaseManager(url: paths.databaseURL)
         _ = try db.saveFile(FileRecord(id: "f1", name: "Budget 2026.pdf", size: 100, chunkSize: 1000, storageChatID: 1), chunks: [])
 

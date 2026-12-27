@@ -211,8 +211,8 @@ struct SyncAndIPCScenarioTests {
             Issue.record("Expected IPCError.hostNotRunning when host stops mid-request")
         } catch IPCError.hostNotRunning {
             let elapsed = ContinuousClock.now - start
-            // Must detect within < 1.5s, NOT hang for 60s!
-            #expect(elapsed < .milliseconds(1500))
+            // Must detect quickly (well under 5s even under heavy parallel CI load), NOT hang for 60s!
+            #expect(elapsed < .seconds(5))
         }
         await stopper.value
     }

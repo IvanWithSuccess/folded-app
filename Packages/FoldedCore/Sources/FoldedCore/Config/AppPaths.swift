@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct AppPaths: Sendable {
@@ -43,16 +44,41 @@ public struct AppPaths: Sendable {
         }
     }
 
+    /// Returns the real (unsandboxed) user home directory via `getpwuid(getuid())`, falling back to `NSHomeDirectory()`.
+    /// Inside a sandboxed extension (`FoldedFileProvider.appex`), `FileManager.default.urls(for: .applicationSupportDirectory, ...)`
+    /// resolves inside `~/Library/Containers/<bundle-id>/Data/...`, whereas `realHomeDirectoryURL()` resolves to `/Users/<user>`
+    /// so ad-hoc builds can share `/Users/<user>/Library/Application Support/FoldedCloud` via the home-relative temporary exception.
+    public static func realHomeDirectoryURL() -> URL {
+        if let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir {
+            return URL(fileURLWithPath: String(cString: dir), isDirectory: true)
+        }
+        return URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+    }
+
+    /// True only when `groupID` carries a real Apple Team ID prefix (e.g. `<TEAM>.com.folded.cloud`)
+    /// or a `group.` prefix — never a bare ad-hoc bundle ID (`com.folded.cloud`) that macOS 15+ blocks
+    /// from being shared between the host app and its sandboxed File Provider extension.
+    public static func hasValidAppGroupIdentifier(_ groupID: String) -> Bool {
+        guard !groupID.isEmpty, !groupID.contains("$(") else { return false }
+        if groupID.hasPrefix("group.") { return true }
+        return groupID != defaultBundleID && groupID.hasSuffix(".\(defaultBundleID)")
+    }
+
     public static func resolved(appGroupID: String? = nil) -> AppPaths {
         let resolvedGroupID = appGroupID
             ?? (Bundle.main.object(forInfoDictionaryKey: "FoldedAppGroupID") as? String)
             ?? ""
 
-        if !resolvedGroupID.isEmpty,
-           !resolvedGroupID.contains("$("),
+        if hasValidAppGroupIdentifier(resolvedGroupID),
            let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: resolvedGroupID),
            isDirectoryWritable(groupURL) {
             return AppPaths(rootDirectory: groupURL)
+        }
+
+        let sharedAppSupport = realHomeDirectoryURL()
+            .appendingPathComponent("Library/Application Support/FoldedCloud", isDirectory: true)
+        if isDirectoryWritable(sharedAppSupport) {
+            return AppPaths(rootDirectory: sharedAppSupport)
         }
 
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first

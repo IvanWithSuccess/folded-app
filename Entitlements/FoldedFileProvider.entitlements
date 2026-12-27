@@ -8,6 +8,10 @@
 	<array>
 		<string>$(APP_GROUP_ID)</string>
 	</array>
+	<key>com.apple.security.temporary-exception.files.home-relative-path.read-write</key>
+	<array>
+		<string>/Library/Application Support/FoldedCloud/</string>
+	</array>
 </dict>
 </plist>
 

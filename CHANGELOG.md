@@ -3,6 +3,12 @@
 All notable changes to **Folded Cloud (macOS · Swift)** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versioning adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.0.2] — 2026-12-27
+
+### Fixed
+- **Finder Virtual Drive Connectivity on Ad-Hoc macOS 15+ Builds:** Added the `com.apple.security.temporary-exception.files.home-relative-path.read-write` entitlement (`/Library/Application Support/FoldedCloud/`) to `FoldedFileProvider.appex` and updated `AppPaths.resolved` to use `getpwuid(getuid())` for the shared fallback directory whenever a Team-prefixed App Group is unavailable. Both the Host App and the sandboxed File Provider extension now read/write the exact same SQLite WAL database, `host_running.lock`, and staging directory on unsigned/ad-hoc GitHub Releases — fixing the false *"Only syncs while Folded Cloud is running"* banner in Finder.
+- **CI Test Stability:** Widened the parallel CI wall-clock assertion in `SyncAndIPCScenarioTests` (`< 5s` vs `60s` hang timeout) to prevent transient CPU-contention flakes on Intel GitHub Actions runners.
+
 ## [2.0.1] — 2026-12-27
 
 ### Added
