@@ -45,145 +45,12 @@ struct MenuBarContentView: View {
 
             Divider()
 
-            // Live status / Active transfers
-            if !model.isAuthenticated {
-                Text(L10n.tr("menubar.signInPrompt"))
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-            } else if model.storageHubHealth.hasSecurityWarning || model.storageHubHealth.isInaccessible {
-                VStack(alignment: .leading, spacing: 8) {
-                    Label(
-                        model.storageHubHealth.isInaccessible
-                            ? L10n.tr("menubar.channelDeleted")
-                            : L10n.tr("menubar.channelLeakRisk"),
-                        systemImage: "exclamationmark.shield.fill"
-                    )
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.red)
-
-                    Text(
-                        model.storageHubHealth.isInaccessible
-                            ? L10n.tr("menubar.channelDeletedDesc")
-                            : L10n.tr("menubar.channelLeakDesc")
-                    )
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                    Button(L10n.tr("menubar.openSettings")) {
-                        model.selectedSettingsTab = .general
-                        openMainWindow()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                }
-                .padding(.horizontal, 6)
-            } else if model.fileProviderStatus != .enabled {
-                VStack(alignment: .leading, spacing: 8) {
-                    Label(
-                        model.fileProviderStatus == .needsUserApproval
-                            ? L10n.tr("menubar.driveNotEnabled")
-                            : L10n.tr("menubar.driveDisconnected"),
-                        systemImage: "exclamationmark.triangle.fill"
-                    )
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.orange)
-                    Text(
-                        model.fileProviderStatus == .needsUserApproval
-                            ? L10n.tr("menubar.driveApproveDesc")
-                            : L10n.tr("menubar.driveReconnectDesc")
-                    )
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    Button(model.fileProviderStatus == .needsUserApproval ? L10n.tr("onboarding.openSystemSettings") : L10n.tr("menubar.connectDrive")) {
-                        dismiss()
-                        Task {
-                            if model.fileProviderStatus == .needsUserApproval {
-                                await model.openFileProviderSettings()
-                            } else {
-                                await model.reregisterFileProvider()
-                            }
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-                .padding(.horizontal, 6)
-            } else if !model.activeTransfers.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text(L10n.tr("menubar.activeTransfers", Int64(model.activeTransfers.count)))
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button(L10n.tr("menubar.cancelAll")) {
-                            Task { await model.transferEngine.cancelAllActive() }
-                        }
-                        .buttonStyle(.link)
-                        .font(.system(size: 11))
-                    }
-
-                    ForEach(model.activeTransfers.prefix(4)) { item in
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Image(systemName: item.direction == .upload ? "arrow.up.circle.fill" : "arrow.down.circle.fill")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(Color.accentColor)
-                                Text(item.fileName)
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                                Text("\(Int(item.fractionCompleted * 100))%")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
-                                    .monospacedDigit()
-                                Button {
-                                    Task { await model.transferEngine.cancelTransfer(id: item.id) }
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 9.5, weight: .semibold))
-                                        .foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            ProgressView(value: item.fractionCompleted)
-                                .progressViewStyle(.linear)
-                        }
-                    }
-                }
-                .padding(.horizontal, 6)
-            } else {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 7) {
-                        if model.isSyncingManifest {
-                            ProgressView()
-                                .controlSize(.mini)
-                            Text(L10n.tr("menubar.syncing"))
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
-                                .font(.system(size: 13))
-                            Text(L10n.tr("menubar.allSynced"))
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(.primary)
-                        }
-                    }
-
-                    let cloudSize = ByteCountFormatter.string(fromByteCount: model.storageStats.totalCloudBytes, countStyle: .file)
-                    let cacheSize = ByteCountFormatter.string(fromByteCount: model.storageStats.cachedBytes, countStyle: .file)
-                    Text(L10n.tr("menubar.statsLine", L10n.filesCount(model.storageStats.totalFiles), cloudSize, cacheSize))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .padding(.leading, 20)
-                }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-            }
+            // Live status / Active transfers in a stable fixed-height slot so macOS MenuBarExtra
+            // never oscillates or gets stuck oversized with white top/bottom dead zones during fast mirror syncs.
+            statusSection
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: statusSectionHeight, alignment: .topLeading)
+                .clipped()
 
             // Update banner in Menu Bar whenever a new GitHub Release is available
             if let update = model.updateState.availableUpdate {
@@ -266,12 +133,186 @@ struct MenuBarContentView: View {
                 }
             }
         }
-        .padding(10)
-        .frame(width: 295)
+        .padding(12)
+        .frame(width: 300)
+        .fixedSize(horizontal: false, vertical: true)
+        .transaction { txn in
+            // Disable implicit vertical frame animations inside MenuBarExtra(.window) to prevent
+            // NSPopover / NSGlassEffectWindow height desync on rapid transfer state transitions.
+            txn.animation = nil
+        }
         .onAppear {
             model.registerMainWindowOpener {
                 openWindow(id: "main")
             }
+        }
+    }
+
+    private var statusSectionHeight: CGFloat {
+        if !model.isAuthenticated {
+            return 42
+        }
+        if model.storageHubHealth.hasSecurityWarning || model.storageHubHealth.isInaccessible {
+            return 104
+        }
+        if model.fileProviderStatus != .enabled {
+            return 104
+        }
+        // Strictly constant height whether 0, 1, or 10 transfers are active -> zero popover jumping!
+        return 76
+    }
+
+    @ViewBuilder
+    private var statusSection: some View {
+        if !model.isAuthenticated {
+            Text(L10n.tr("menubar.signInPrompt"))
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+        } else if model.storageHubHealth.hasSecurityWarning || model.storageHubHealth.isInaccessible {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(
+                    model.storageHubHealth.isInaccessible
+                        ? L10n.tr("menubar.channelDeleted")
+                        : L10n.tr("menubar.channelLeakRisk"),
+                    systemImage: "exclamationmark.shield.fill"
+                )
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.red)
+                .lineLimit(1)
+
+                Text(
+                    model.storageHubHealth.isInaccessible
+                        ? L10n.tr("menubar.channelDeletedDesc")
+                        : L10n.tr("menubar.channelLeakDesc")
+                )
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+
+                Button(L10n.tr("menubar.openSettings")) {
+                    model.selectedSettingsTab = .general
+                    openMainWindow()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 6)
+        } else if model.fileProviderStatus != .enabled {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(
+                    model.fileProviderStatus == .needsUserApproval
+                        ? L10n.tr("menubar.driveNotEnabled")
+                        : L10n.tr("menubar.driveDisconnected"),
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.orange)
+                .lineLimit(1)
+
+                Text(
+                    model.fileProviderStatus == .needsUserApproval
+                        ? L10n.tr("menubar.driveApproveDesc")
+                        : L10n.tr("menubar.driveReconnectDesc")
+                )
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+
+                Button(model.fileProviderStatus == .needsUserApproval ? L10n.tr("onboarding.openSystemSettings") : L10n.tr("menubar.connectDrive")) {
+                    dismiss()
+                    Task {
+                        if model.fileProviderStatus == .needsUserApproval {
+                            await model.openFileProviderSettings()
+                        } else {
+                            await model.reregisterFileProvider()
+                        }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 6)
+        } else if !model.activeTransfers.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(L10n.tr("menubar.activeTransfers", Int64(model.activeTransfers.count)))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(L10n.tr("menubar.cancelAll")) {
+                        Task { await model.transferEngine.cancelAllActive() }
+                    }
+                    .buttonStyle(.link)
+                    .font(.system(size: 11))
+                }
+
+                ScrollView(.vertical, showsIndicators: model.activeTransfers.count > 1) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(model.activeTransfers.prefix(6)) { item in
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: item.direction == .upload ? "arrow.up.circle.fill" : "arrow.down.circle.fill")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Color.accentColor)
+                                    Text(item.fileName)
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer(minLength: 4)
+                                    Text("\(Int(item.fractionCompleted * 100))%")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.secondary)
+                                        .monospacedDigit()
+                                    Button {
+                                        Task { await model.transferEngine.cancelTransfer(id: item.id) }
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                ProgressView(value: item.fractionCompleted)
+                                    .progressViewStyle(.linear)
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: 54)
+            }
+            .padding(.horizontal, 6)
+        } else {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 7) {
+                    if model.isSyncingManifest {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text(L10n.tr("menubar.syncing"))
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                            .font(.system(size: 13))
+                        Text(L10n.tr("menubar.allSynced"))
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.primary)
+                    }
+                }
+
+                let cloudSize = ByteCountFormatter.string(fromByteCount: model.storageStats.totalCloudBytes, countStyle: .file)
+                let cacheSize = ByteCountFormatter.string(fromByteCount: model.storageStats.cachedBytes, countStyle: .file)
+                Text(L10n.tr("menubar.statsLine", L10n.filesCount(model.storageStats.totalFiles), cloudSize, cacheSize))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .padding(.leading, 20)
+            }
+            .padding(.horizontal, 6)
+            .padding(.top, 10)
         }
     }
 

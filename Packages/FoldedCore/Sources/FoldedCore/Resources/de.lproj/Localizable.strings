@@ -401,6 +401,7 @@
 "td.err.uploadFailed" = "Datei-Upload zu Telegram fehlgeschlagen: %@";
 "transfer.err.fileNotFound" = "Datei nicht in der lokalen Datenbank gefunden.";
 "transfer.err.noChunks" = "Die Datei hat keine Block-Referenzen.";
+"transfer.err.insufficientDiskSpace" = "Nicht genügend freier Speicherplatz auf Ihrem Mac (benötigt %@, verfügbar %@). Geben Sie Speicherplatz frei oder leeren Sie den Cache unter Einstellungen → Speicher.";
 "update.defaultNotes" = "Stabilitäts-, Sicherheits- und Leistungsverbesserungen.";
 "updater.err.checksumMismatch" = "SHA-256-Prüfsumme des Updates stimmt nicht überein. Installation aus Sicherheitsgründen abgebrochen.";
 "updater.err.extractFailed" = "Update-Archiv konnte nicht entpackt werden.";

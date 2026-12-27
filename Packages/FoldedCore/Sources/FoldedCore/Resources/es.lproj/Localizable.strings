@@ -401,6 +401,7 @@
 "td.err.uploadFailed" = "Error al subir el archivo a Telegram: %@";
 "transfer.err.fileNotFound" = "Archivo no encontrado en la base de datos local.";
 "transfer.err.noChunks" = "El archivo no tiene referencias de fragmentos.";
+"transfer.err.insufficientDiskSpace" = "No hay suficiente espacio libre en el disco de tu Mac (se necesitan %@, disponibles %@). Libera espacio o borra la caché en Ajustes → Almacenamiento.";
 "update.defaultNotes" = "Mejoras de estabilidad, seguridad y rendimiento.";
 "updater.err.checksumMismatch" = "La suma de comprobación SHA-256 no coincide. Instalación cancelada por seguridad.";
 "updater.err.extractFailed" = "No se pudo descomprimir el archivo de actualización.";

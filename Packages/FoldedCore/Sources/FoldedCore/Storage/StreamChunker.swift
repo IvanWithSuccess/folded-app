@@ -201,5 +201,110 @@ public enum StreamChunker {
             }
         }
     }
+
+    /// Appends a single ordered chunk into an already-open destination `FileHandle` (decrypting on-the-fly if needed).
+    /// Enables low-disk-footprint sequential streaming reassembly where each chunk can be deleted right after appending.
+    public static func appendChunk(
+        chunkURL: URL,
+        into writer: FileHandle,
+        isEncrypted: Bool,
+        masterKey: SymmetricKey?
+    ) throws {
+        if isEncrypted {
+            guard let masterKey else {
+                throw CryptoEngineError.authenticationFailed
+            }
+            _ = try CryptoEngine.decryptChunkFile(
+                encryptedURL: chunkURL,
+                into: writer,
+                masterKey: masterKey
+            )
+        } else {
+            let reader = try FileHandle(forReadingFrom: chunkURL)
+            defer { try? reader.close() }
+            while let data = try reader.read(upToCount: ChunkConstants.ioBufferSize), !data.isEmpty {
+                try writer.write(contentsOf: data)
+            }
+        }
+    }
+}
+
+/// Pure disk-space budget calculator & preflight guard for large multi-gigabyte downloads.
+public enum DiskSpaceGuard {
+    /// Reserve at least 256 MiB free so macOS never hits 0 bytes free during transfers.
+    public static let safetyHeadroomBytes: Int64 = 256 * 1024 * 1024
+
+    /// Returns available disk capacity (in bytes) on the volume containing `url`.
+    public static func availableBytes(at url: URL) -> Int64? {
+        let probe = existingAncestor(of: url)
+        let values = try? probe.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+        if let important = values?.volumeAvailableCapacityForImportantUsage, important > 0 {
+            return important
+        }
+        if let regular = values?.volumeAvailableCapacity {
+            return Int64(regular)
+        }
+        return nil
+    }
+
+    /// Computes peak required free bytes for downloading & reassembling a file:
+    /// - Sequential streaming (`sequentialStreaming == true`): final file + 1 largest chunk + safety headroom (~12 GB for a 10 GB file).
+    /// - Parallel download (`sequentialStreaming == false`): final file + all chunks simultaneously + safety headroom (~20 GB for a 10 GB file).
+    public static func requiredDownloadBytes(
+        fileSize: Int64,
+        chunkStoredSizes: [Int64],
+        sequentialStreaming: Bool,
+        headroomBytes: Int64 = safetyHeadroomBytes
+    ) -> Int64 {
+        let safeFile = max(0, fileSize)
+        let safeHeadroom = max(0, headroomBytes)
+        if chunkStoredSizes.isEmpty {
+            return safeFile + safeHeadroom
+        }
+        if sequentialStreaming {
+            let largestChunk = chunkStoredSizes.max() ?? 0
+            return safeFile + max(0, largestChunk) + safeHeadroom
+        }
+        let allChunks = chunkStoredSizes.reduce(Int64(0)) { $0 + max(0, $1) }
+        return safeFile + allChunks + safeHeadroom
+    }
+
+    /// Decides whether a download should use sequential chunk-by-chunk streaming (deleting each chunk right after appending)
+    /// instead of downloading all chunks in parallel.
+    public static func shouldStreamSequentially(
+        fileSize: Int64,
+        chunkStoredSizes: [Int64],
+        cacheLimitBytes: Int64,
+        availableDiskBytes: Int64?
+    ) -> Bool {
+        guard chunkStoredSizes.count > 1 else { return false }
+        // Always stream sequentially if the file exceeds the user's cache limit (e.g. 10 GB file with 2 GB cache)
+        if fileSize > cacheLimitBytes {
+            return true
+        }
+        // Also switch to low-space sequential streaming if free disk space can't comfortably hold parallel chunks
+        if let avail = availableDiskBytes {
+            let parallelNeed = requiredDownloadBytes(
+                fileSize: fileSize,
+                chunkStoredSizes: chunkStoredSizes,
+                sequentialStreaming: false
+            )
+            if avail < parallelNeed {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func existingAncestor(of url: URL) -> URL {
+        var cur = url
+        let fm = FileManager.default
+        while !fm.fileExists(atPath: cur.path) {
+            let parent = cur.deletingLastPathComponent()
+            if parent.path == cur.path { break }
+            cur = parent
+        }
+        return cur
+    }
 }
 

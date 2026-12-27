@@ -401,6 +401,7 @@
 "td.err.uploadFailed" = "Échec de l’envoi du fichier vers Telegram : %@";
 "transfer.err.fileNotFound" = "Fichier introuvable dans la base locale.";
 "transfer.err.noChunks" = "Le fichier ne contient aucune référence de fragment.";
+"transfer.err.insufficientDiskSpace" = "Espace disque insuffisant sur votre Mac (%@ requis, %@ disponibles). Libérez de l’espace ou videz le cache dans Réglages → Stockage.";
 "update.defaultNotes" = "Améliorations de stabilité, de sécurité et de performances.";
 "updater.err.checksumMismatch" = "La somme de contrôle SHA-256 ne correspond pas. Installation annulée par sécurité.";
 "updater.err.extractFailed" = "Échec de l’extraction de l’archive de mise à jour.";

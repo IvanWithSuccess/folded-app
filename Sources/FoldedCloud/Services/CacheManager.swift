@@ -16,6 +16,14 @@ public actor CacheManager {
         self.maxCacheBytes = max(256 * 1024 * 1024, bytes)
     }
 
+    public func currentMaxCacheBytes() -> Int64 {
+        maxCacheBytes
+    }
+
+    public func canFitInCache(fileSize: Int64) -> Bool {
+        fileSize > 0 && fileSize <= maxCacheBytes
+    }
+
     public func cachedFileURL(for fileID: String) -> URL? {
         guard let entry = try? database.fetchCacheEntry(fileID: fileID) else { return nil }
         let url = URL(fileURLWithPath: entry.pathOnDisk)
@@ -46,7 +54,7 @@ public actor CacheManager {
         let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
         let entry = FileCacheRecord(fileID: fileID, pathOnDisk: url.path, sizeBytes: size)
         try database.upsertCacheEntry(entry)
-        try evictIfNeeded()
+        try evictIfNeeded(protectingFileID: fileID)
     }
 
     public func removeCachedFile(fileID: String) {
@@ -56,16 +64,33 @@ public actor CacheManager {
         try? database.removeCacheEntry(fileID: fileID)
     }
 
+    /// Evicts oldest LRU cache entries until total cache usage is `<= maxCacheBytes`,
+    /// never deleting `protectingFileID` (prevents self-eviction right after assembling a file!).
     @discardableResult
-    public func evictIfNeeded() throws -> Int64 {
+    public func evictIfNeeded(protectingFileID: String? = nil) throws -> Int64 {
         let entries = try database.listCacheEntriesLRU()
         var total = entries.reduce(Int64(0)) { $0 + $1.sizeBytes }
         var freed: Int64 = 0
 
         for entry in entries where total > maxCacheBytes {
+            if entry.fileID == protectingFileID { continue }
             try? FileManager.default.removeItem(atPath: entry.pathOnDisk)
             try? database.removeCacheEntry(fileID: entry.fileID)
             total -= entry.sizeBytes
+            freed += entry.sizeBytes
+        }
+        return freed
+    }
+
+    /// Proactively frees at least `bytesNeeded` from Folded Cloud's local LRU cache (for low-disk downloads).
+    @discardableResult
+    public func evictAtLeast(bytesNeeded: Int64) throws -> Int64 {
+        guard bytesNeeded > 0 else { return 0 }
+        let entries = try database.listCacheEntriesLRU()
+        var freed: Int64 = 0
+        for entry in entries where freed < bytesNeeded {
+            try? FileManager.default.removeItem(atPath: entry.pathOnDisk)
+            try? database.removeCacheEntry(fileID: entry.fileID)
             freed += entry.sizeBytes
         }
         return freed

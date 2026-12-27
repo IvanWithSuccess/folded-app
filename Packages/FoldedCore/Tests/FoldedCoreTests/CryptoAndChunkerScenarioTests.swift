@@ -393,5 +393,93 @@ struct CryptoAndChunkerScenarioTests {
             _ = try KeychainVault.importRecoveryKey("ZZZZ-ZZZZ-ZZZZ-ZZZZ")
         }
     }
+
+    @Test("DiskSpaceGuard & StreamChunker.appendChunk: 10 GB file on 2 GB cache streams sequentially with minimal peak SSD usage")
+    func testDiskSpaceGuardAndSequentialStreamingAppend() throws {
+        let gb: Int64 = 1024 * 1024 * 1024
+        let tenGB = 10 * gb
+        let twoGB = 2 * gb
+        let chunkSizes: [Int64] = [2 * gb, 2 * gb, 2 * gb, 2 * gb, 2 * gb]
+
+        // 10 GB file with 2 GB cache limit -> MUST stream sequentially
+        #expect(DiskSpaceGuard.shouldStreamSequentially(
+            fileSize: tenGB,
+            chunkStoredSizes: chunkSizes,
+            cacheLimitBytes: twoGB,
+            availableDiskBytes: 100 * gb
+        ) == true)
+
+        // Sequential peak need = 10 GB + 2 GB (1 chunk) + 256 MiB headroom (~12.25 GB), NOT 20+ GB!
+        let seqNeed = DiskSpaceGuard.requiredDownloadBytes(
+            fileSize: tenGB,
+            chunkStoredSizes: chunkSizes,
+            sequentialStreaming: true
+        )
+        let parNeed = DiskSpaceGuard.requiredDownloadBytes(
+            fileSize: tenGB,
+            chunkStoredSizes: chunkSizes,
+            sequentialStreaming: false
+        )
+        #expect(seqNeed == tenGB + twoGB + DiskSpaceGuard.safetyHeadroomBytes)
+        #expect(parNeed == tenGB + tenGB + DiskSpaceGuard.safetyHeadroomBytes)
+        #expect(seqNeed < parNeed)
+
+        // 10 GB file with 20 GB cache limit, but only 15 GB free on SSD -> switches to sequential streaming automatically!
+        #expect(DiskSpaceGuard.shouldStreamSequentially(
+            fileSize: tenGB,
+            chunkStoredSizes: chunkSizes,
+            cacheLimitBytes: 20 * gb,
+            availableDiskBytes: 15 * gb
+        ) == true)
+
+        // 500 MB file (2 chunks) with 10 GB cache and 50 GB free -> fast parallel mode
+        #expect(DiskSpaceGuard.shouldStreamSequentially(
+            fileSize: 500 * 1024 * 1024,
+            chunkStoredSizes: [250 * 1024 * 1024, 250 * 1024 * 1024],
+            cacheLimitBytes: 10 * gb,
+            availableDiskBytes: 50 * gb
+        ) == false)
+
+        // Real availableBytes probe returns positive value on macOS temp directory
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect((DiskSpaceGuard.availableBytes(at: dir) ?? 0) > 0)
+
+        // Sequential encrypted chunk-by-chunk append produces exact original bytes & SHA-256
+        var payload = Data(count: 150_000)
+        payload.withUnsafeMutableBytes { buf in
+            for i in 0..<buf.count { buf[i] = UInt8((i * 19 + 7) & 0xFF) }
+        }
+        let src = dir.appendingPathComponent("big.bin")
+        try payload.write(to: src)
+        let expectedSHA = try StreamChunker.computeSHA256(of: src)
+
+        let masterKey = CryptoEngine.generateMasterKey()
+        let salt = CryptoEngine.generateFileSalt()
+        let plan = StreamChunker.planChunks(totalSize: Int64(payload.count), maxChunkSize: 40_000)
+        #expect(plan.count == 4)
+
+        let out = dir.appendingPathComponent("streamed-out.bin")
+        FileManager.default.createFile(atPath: out.path, contents: nil)
+        let writer = try FileHandle(forWritingTo: out)
+        for item in plan {
+            let enc = try StreamChunker.prepareChunk(
+                sourceURL: src,
+                fileID: "seq-test",
+                plan: item,
+                tempDirectory: dir.appendingPathComponent("c"),
+                masterKey: masterKey,
+                fileSalt: salt
+            )
+            try StreamChunker.appendChunk(chunkURL: enc.tempFileURL, into: writer, isEncrypted: true, masterKey: masterKey)
+            // Simulate deleting raw chunk immediately after appending
+            try FileManager.default.removeItem(at: enc.tempFileURL)
+        }
+        try writer.synchronize()
+        try writer.close()
+
+        #expect(try Data(contentsOf: out) == payload)
+        #expect(try StreamChunker.computeSHA256(of: out) == expectedSHA)
+    }
 }
 

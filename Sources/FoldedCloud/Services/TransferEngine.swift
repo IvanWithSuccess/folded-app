@@ -388,9 +388,62 @@ public actor TransferEngine {
             return cached
         }
 
-        let chunks = try database.fetchChunks(fileID: file.id)
+        let chunks = try database.fetchChunks(fileID: file.id).sorted { $0.partIndex < $1.partIndex }
         guard !chunks.isEmpty else {
             throw TDLibServiceError.downloadFailed(L10n.tr("transfer.err.noChunks"))
+        }
+
+        // 1. Determine whether this file fits within the user's SSD cache limit (e.g. 10 GB file with 2 GB cache -> bypass cache!)
+        let cacheLimit = await cacheManager.currentMaxCacheBytes()
+        let shouldCache = file.size > 0 && file.size <= cacheLimit
+        let cacheDest = await cacheManager.cacheDestinationURL(for: file)
+        let assembleTarget: URL
+        if shouldCache {
+            assembleTarget = cacheDest
+        } else if let destinationURL {
+            assembleTarget = destinationURL
+        } else {
+            let safeName = SafePathValidator.sanitizeFileName(file.name, fallback: "file.bin")
+            assembleTarget = paths.tempDirectory.appendingPathComponent("stream-\(UUID().uuidString)-\(safeName)", isDirectory: false)
+        }
+
+        // 2. Preflight disk-space check (auto-evicts Folded Cloud's own LRU cache first if space is tight)
+        let chunkSizes = chunks.map { max($0.storedSize, $0.plainSize) }
+        var availableBytes = DiskSpaceGuard.availableBytes(at: assembleTarget)
+        var sequentialStreaming = DiskSpaceGuard.shouldStreamSequentially(
+            fileSize: file.size,
+            chunkStoredSizes: chunkSizes,
+            cacheLimitBytes: cacheLimit,
+            availableDiskBytes: availableBytes
+        )
+        let requiredBytes = DiskSpaceGuard.requiredDownloadBytes(
+            fileSize: file.size,
+            chunkStoredSizes: chunkSizes,
+            sequentialStreaming: sequentialStreaming
+        )
+
+        if let avail = availableBytes, avail < requiredBytes {
+            // Try freeing Folded Cloud's own local LRU cache before giving up
+            _ = try? await cacheManager.evictAtLeast(bytesNeeded: requiredBytes - avail)
+            availableBytes = DiskSpaceGuard.availableBytes(at: assembleTarget)
+            sequentialStreaming = DiskSpaceGuard.shouldStreamSequentially(
+                fileSize: file.size,
+                chunkStoredSizes: chunkSizes,
+                cacheLimitBytes: cacheLimit,
+                availableDiskBytes: availableBytes
+            )
+            let updatedRequired = DiskSpaceGuard.requiredDownloadBytes(
+                fileSize: file.size,
+                chunkStoredSizes: chunkSizes,
+                sequentialStreaming: sequentialStreaming
+            )
+            if let freshAvail = availableBytes, freshAvail < updatedRequired {
+                let needStr = ByteCountFormatter.string(fromByteCount: updatedRequired, countStyle: .file)
+                let availStr = ByteCountFormatter.string(fromByteCount: freshAvail, countStyle: .file)
+                throw TDLibServiceError.downloadFailed(
+                    L10n.tr("transfer.err.insufficientDiskSpace", needStr, availStr)
+                )
+            }
         }
 
         let taskID = UUID().uuidString
@@ -411,46 +464,81 @@ public actor TransferEngine {
         let maxConcurrency = maxConcurrentChunks
         let taskPriority: TaskPriority = priority >= .userInteractive ? .userInitiated : .utility
         let tdPriority = priority.rawValue
+        let useSequential = sequentialStreaming
 
         let workTask = Task<URL, Error> { [self] in
-            let localChunks = try await self.runBoundedDownload(
-                chunks: chunks,
-                maxConcurrency: maxConcurrency,
-                priority: taskPriority,
-                tdPriority: tdPriority,
-                fileSize: file.size,
-                taskID: taskID,
-                startedAt: startedAt,
-                onProgress: onProgress
-            )
+            do {
+                if useSequential {
+                    // Low-disk-footprint sequential streaming: download 1 chunk -> decrypt/append -> delete raw chunk immediately!
+                    try await self.runSequentialStreamingDownload(
+                        chunks: chunks,
+                        destinationURL: assembleTarget,
+                        isEncrypted: file.isEncrypted,
+                        masterKey: activeMasterKey,
+                        expectedPlainSHA256: file.sha256,
+                        tdPriority: tdPriority,
+                        fileSize: file.size,
+                        taskID: taskID,
+                        startedAt: startedAt,
+                        onProgress: onProgress
+                    )
+                } else {
+                    let localChunks = try await self.runBoundedDownload(
+                        chunks: chunks,
+                        maxConcurrency: maxConcurrency,
+                        priority: taskPriority,
+                        tdPriority: tdPriority,
+                        fileSize: file.size,
+                        taskID: taskID,
+                        startedAt: startedAt,
+                        onProgress: onProgress
+                    )
 
-            try Task.checkCancellation()
-            guard self.isTaskActive(taskID: taskID) else {
-                throw CancellationError()
+                    try Task.checkCancellation()
+                    guard self.isTaskActive(taskID: taskID) else {
+                        throw CancellationError()
+                    }
+
+                    try StreamChunker.reassemble(
+                        chunkFiles: localChunks,
+                        destinationURL: assembleTarget,
+                        isEncrypted: file.isEncrypted,
+                        masterKey: activeMasterKey,
+                        expectedPlainSHA256: file.sha256
+                    )
+
+                    // Free TDLib's raw downloaded chunk copies once assembled (avoids keeping 2x copies on SSD)
+                    if chunks.count > 1 || file.isEncrypted || !shouldCache {
+                        for chunk in chunks {
+                            await self.tdlib.deleteDownloadedFile(
+                                chatID: chunk.chatID,
+                                messageID: chunk.messageID,
+                                remoteFileID: chunk.tdFileID
+                            )
+                        }
+                    }
+                }
+            } catch {
+                // Never leave partial multi-gigabyte garbage behind on ENOSPC or cancellation
+                try? FileManager.default.removeItem(at: assembleTarget)
+                throw error
             }
 
-            let cacheDest = await cacheManager.cacheDestinationURL(for: file)
-            try StreamChunker.reassemble(
-                chunkFiles: localChunks,
-                destinationURL: cacheDest,
-                isEncrypted: file.isEncrypted,
-                masterKey: activeMasterKey,
-                expectedPlainSHA256: file.sha256
-            )
-            try? await cacheManager.registerCachedFile(fileID: file.id, at: cacheDest)
-
-            // Opportunistically generate thumbnail / OCR after download
-            Task(priority: .background) { [ocrEngine] in
-                await ocrEngine.processFile(file, localURL: cacheDest)
+            if shouldCache {
+                try? await cacheManager.registerCachedFile(fileID: file.id, at: assembleTarget)
+                // Opportunistically generate thumbnail / OCR after download
+                Task(priority: .background) { [ocrEngine] in
+                    await ocrEngine.processFile(file, localURL: assembleTarget)
+                }
             }
 
             let finalURL: URL
-            if let destinationURL, destinationURL.path != cacheDest.path {
+            if let destinationURL, destinationURL.path != assembleTarget.path {
                 try? FileManager.default.removeItem(at: destinationURL)
-                try FileManager.default.copyItem(at: cacheDest, to: destinationURL)
+                try FileManager.default.copyItem(at: assembleTarget, to: destinationURL)
                 finalURL = destinationURL
             } else {
-                finalURL = cacheDest
+                finalURL = assembleTarget
             }
             return finalURL
         }
@@ -558,6 +646,97 @@ public actor TransferEngine {
                 enqueueNext()
             }
             return results.sorted { $0.partIndex < $1.partIndex }
+        }
+    }
+
+    private nonisolated func runSequentialStreamingDownload(
+        chunks: [ChunkRecord],
+        destinationURL: URL,
+        isEncrypted: Bool,
+        masterKey: SymmetricKey?,
+        expectedPlainSHA256: String?,
+        tdPriority: Int,
+        fileSize: Int64,
+        taskID: String,
+        startedAt: Date,
+        onProgress: (@Sendable (Int64, Int64) -> Void)?
+    ) async throws {
+        let sorted = chunks.sorted { $0.partIndex < $1.partIndex }
+        for (idx, item) in sorted.enumerated() where item.partIndex != idx {
+            throw StreamChunkerError.missingChunk(idx)
+        }
+
+        let parentDir = destinationURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+        if FileManager.default.fileExists(atPath: destinationURL.path) {
+            try FileManager.default.removeItem(at: destinationURL)
+        }
+        FileManager.default.createFile(atPath: destinationURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
+
+        let writer = try FileHandle(forWritingTo: destinationURL)
+        var writerClosed = false
+        defer {
+            if !writerClosed {
+                try? writer.close()
+            }
+        }
+
+        let progressBox = ChunkProgressBox()
+        let tdlib = self.tdlib
+
+        for chunk in sorted {
+            try Task.checkCancellation()
+            let active = await self.isTaskActive(taskID: taskID)
+            guard active else {
+                throw CancellationError()
+            }
+
+            let localChunkURL = try await tdlib.downloadDocument(
+                chatID: chunk.chatID,
+                messageID: chunk.messageID,
+                remoteFileID: chunk.tdFileID,
+                priority: tdPriority
+            ) { done, _ in
+                let agg = progressBox.update(partIndex: chunk.partIndex, bytes: done)
+                let clamped = min(agg, fileSize)
+                onProgress?(clamped, fileSize)
+                Task {
+                    await self.updateProgress(taskID: taskID, completed: clamped, total: fileSize, startedAt: startedAt)
+                }
+            }
+
+            try Task.checkCancellation()
+            do {
+                try StreamChunker.appendChunk(
+                    chunkURL: localChunkURL,
+                    into: writer,
+                    isEncrypted: isEncrypted,
+                    masterKey: masterKey
+                )
+                await tdlib.deleteDownloadedFile(
+                    chatID: chunk.chatID,
+                    messageID: chunk.messageID,
+                    remoteFileID: chunk.tdFileID
+                )
+            } catch {
+                await tdlib.deleteDownloadedFile(
+                    chatID: chunk.chatID,
+                    messageID: chunk.messageID,
+                    remoteFileID: chunk.tdFileID
+                )
+                throw error
+            }
+        }
+
+        try writer.synchronize()
+        try writer.close()
+        writerClosed = true
+
+        if let expectedPlainSHA256, !expectedPlainSHA256.isEmpty {
+            let actual = try StreamChunker.computeSHA256(of: destinationURL)
+            if actual.lowercased() != expectedPlainSHA256.lowercased() {
+                throw StreamChunkerError.checksumMismatch(expected: expectedPlainSHA256, actual: actual)
+            }
         }
     }
 

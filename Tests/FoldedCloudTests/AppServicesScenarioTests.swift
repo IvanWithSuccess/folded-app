@@ -53,6 +53,30 @@ struct AppServicesScenarioTests {
         #expect(FileManager.default.fileExists(atPath: u1.path) == true)
         #expect(FileManager.default.fileExists(atPath: u3.path) == true)
 
+        // Large file exceeding cache limit (e.g. 10 GB file on 2 GB cache) is detected by canFitInCache
+        #expect(await cache.canFitInCache(fileSize: 2000) == false)
+        #expect(await cache.canFitInCache(fileSize: 1000) == true)
+
+        // Self-eviction guard: registering a file larger than maxCacheBytes MUST NOT delete itself!
+        let fHuge = try db.saveFile(FileRecord(id: "cHuge", name: "huge.bin", size: 2500, chunkSize: 3000, storageChatID: 1), chunks: [])
+        let uHuge = await cache.cacheDestinationURL(for: fHuge)
+        try Data(repeating: 0x99, count: 2500).write(to: uHuge)
+        try await cache.registerCachedFile(fileID: fHuge.id, at: uHuge)
+        #expect(FileManager.default.fileExists(atPath: uHuge.path) == true)
+        #expect(FileManager.default.fileExists(atPath: u1.path) == false)
+        #expect(FileManager.default.fileExists(atPath: u3.path) == false)
+
+        // evictAtLeast frees space on demand for low-disk preflight checks
+        let freed = try await cache.evictAtLeast(bytesNeeded: 1000)
+        #expect(freed >= 2500)
+        #expect(FileManager.default.fileExists(atPath: uHuge.path) == false)
+
+        // Re-seed u1 & u3 to test self-healing and clearAllCache
+        try Data(repeating: 0x11, count: 600).write(to: u1)
+        try Data(repeating: 0x33, count: 600).write(to: u3)
+        try await cache.registerCachedFile(fileID: f1.id, at: u1)
+        try await cache.registerCachedFile(fileID: f3.id, at: u3)
+
         // Self-healing: delete u1 externally from disk -> cachedFileURL returns nil and cleans DB row
         try FileManager.default.removeItem(at: u1)
         #expect(await cache.cachedFileURL(for: f1.id) == nil)

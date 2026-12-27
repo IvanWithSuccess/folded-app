@@ -896,6 +896,15 @@ public actor TDLibService {
         throw TDLibServiceError.messageHasNoDocument
     }
 
+    /// Releases TDLib's local downloaded copy of a chunk once Folded Cloud has appended/reassembled it,
+    /// preventing duplicate multi-gigabyte raw chunks from filling the user's SSD.
+    public func deleteDownloadedFile(chatID: Int64, messageID: Int64, remoteFileID: String?) async {
+        guard let client else { return }
+        if let file = try? await resolveTDFile(chatID: chatID, messageID: messageID, remoteFileID: remoteFileID) {
+            _ = try? await client.deleteFile(fileId: file.id)
+        }
+    }
+
     public func downloadDocument(
         chatID: Int64,
         messageID: Int64,

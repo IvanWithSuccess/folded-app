@@ -3,6 +3,14 @@
 All notable changes to **Folded Cloud (macOS · Swift)** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versioning adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.0.4] — 2026-12-28
+
+### Fixed
+- **Menu Bar Popover Height Jump & Stuck Borders:** Stabilized `MenuBarContentView` by placing the dynamic status and active-transfers area into a fixed-height container (`76pt` with an internal `ScrollView`) and disabling implicit vertical frame animations inside `MenuBarExtra(.window)`. Rapid transfer updates during large folder mirror syncs no longer stretch the popover or leave empty white strips at the top/bottom.
+- **Large-File Downloads Exceeding Local SSD Cache Limit:** Fixed a self-eviction bug where downloading a file larger than the configured local SSD cache limit (e.g., a 10 GB file with a 2 GB cache limit) caused `CacheManager` to immediately evict the freshly assembled file before handing it to Finder. Files larger than `maxCacheBytes` now bypass `cache/` completely without disturbing existing cached files.
+- **Sequential Streaming Reassembly & Immediate TDLib Chunk Cleanup:** Multi-chunk downloads that exceed the cache limit or run on tight free disk space now stream sequentially chunk-by-chunk (`StreamChunker.appendChunk`) and immediately delete each raw TDLib chunk (`deleteFile`) after decrypting/appending — reducing peak temporary SSD usage for a 10 GB download from ~30 GB down to ~12.2 GB.
+- **Preflight Disk Space Guard & Safe Cleanup on `ENOSPC`:** Added `DiskSpaceGuard` (with 256 MiB safety headroom) before downloading. When free SSD space is tight, Folded Cloud first reclaims space from its own LRU cache automatically; if Mac storage is still insufficient, it fails fast before downloading 1 byte and displays a localized alert across all 8 languages, while automatically cleaning up partial files on cancellation or disk-full errors.
+
 ## [2.0.3] — 2026-12-27
 
 ### Fixed

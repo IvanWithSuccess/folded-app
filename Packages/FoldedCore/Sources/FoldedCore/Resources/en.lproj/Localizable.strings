@@ -401,6 +401,7 @@
 "td.err.uploadFailed" = "Failed to upload file to Telegram: %@";
 "transfer.err.fileNotFound" = "File not found in local database.";
 "transfer.err.noChunks" = "File has no chunk references.";
+"transfer.err.insufficientDiskSpace" = "Not enough free disk space on your Mac (need %@, available %@). Free up disk space or clear Folded Cloud cache in Settings → Storage.";
 "update.defaultNotes" = "Stability, security, and performance improvements.";
 "updater.err.checksumMismatch" = "Update SHA-256 checksum mismatch. Installation aborted for your security.";
 "updater.err.extractFailed" = "Failed to extract the update archive.";

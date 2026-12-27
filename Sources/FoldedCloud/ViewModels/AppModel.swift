@@ -727,14 +727,23 @@ public final class AppModel {
                 return .error(L10n.tr("ipc.err.destOutsideTemp"))
             }
             let destURL = URL(fileURLWithPath: destinationPath)
-            let localURL = try await transferEngine.downloadFile(
-                fileID: fileID,
-                destinationURL: destURL,
-                priority: .finderImmediate,
-                onProgress: reportProgress
-            )
-            await MainActor.run { self.reloadStats() }
-            return .fileReady(filePath: localURL.path)
+            do {
+                let localURL = try await transferEngine.downloadFile(
+                    fileID: fileID,
+                    destinationURL: destURL,
+                    priority: .finderImmediate,
+                    onProgress: reportProgress
+                )
+                await MainActor.run { self.reloadStats() }
+                return .fileReady(filePath: localURL.path)
+            } catch {
+                if !(error is CancellationError) {
+                    await MainActor.run {
+                        self.showBanner(error.localizedDescription, isError: true)
+                    }
+                }
+                throw error
+            }
 
         case .fetchThumbnail(let fileID):
             let path = await ensureThumbnail(forFileID: fileID)

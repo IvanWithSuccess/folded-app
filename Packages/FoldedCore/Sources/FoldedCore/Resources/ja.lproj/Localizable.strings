@@ -401,6 +401,7 @@
 "td.err.uploadFailed" = "Telegram へのファイルアップロードに失敗しました: %@";
 "transfer.err.fileNotFound" = "ローカルデータベースにファイルが見つかりません。";
 "transfer.err.noChunks" = "ファイルにチャンク参照がありません。";
+"transfer.err.insufficientDiskSpace" = "Mac の空きディスク容量が不足しています（必要: %@、空き: %@）。空き容量を確保するか、「設定 → ストレージ」からキャッシュを削除してください。";
 "update.defaultNotes" = "安定性、セキュリティ、パフォーマンスの改善。";
 "updater.err.checksumMismatch" = "アップデートの SHA-256 チェックサムが一致しません。セキュリティのためインストールを中止しました。";
 "updater.err.extractFailed" = "アップデートアーカイブの展開に失敗しました。";

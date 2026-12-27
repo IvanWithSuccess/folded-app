@@ -401,6 +401,7 @@
 "td.err.uploadFailed" = "上传文件到 Telegram 失败：%@";
 "transfer.err.fileNotFound" = "本地数据库中未找到该文件。";
 "transfer.err.noChunks" = "文件缺少分块引用。";
+"transfer.err.insufficientDiskSpace" = "您的 Mac 磁盘可用空间不足（需要 %@，可用 %@）。请释放磁盘空间，或在“设置 → 存储”中清除缓存。";
 "update.defaultNotes" = "稳定性、安全性与性能改进。";
 "updater.err.checksumMismatch" = "更新包的 SHA-256 校验和不匹配，出于安全考虑已中止安装。";
 "updater.err.extractFailed" = "无法解压更新归档。";
