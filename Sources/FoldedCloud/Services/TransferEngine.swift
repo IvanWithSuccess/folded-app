@@ -152,6 +152,14 @@ public actor TransferEngine {
         self.masterKey = masterKey
     }
 
+    public func updatePerformanceSettings(
+        maxConcurrentChunks: Int,
+        customChunkLimitGB: Double?
+    ) {
+        self.maxConcurrentChunks = max(1, min(8, maxConcurrentChunks))
+        self.customChunkLimitGB = customChunkLimitGB
+    }
+
     public func currentMasterKey() -> SymmetricKey? {
         masterKey
     }

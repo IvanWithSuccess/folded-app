@@ -747,7 +747,7 @@ struct SettingsView: View {
                 HStack(spacing: 10) {
                     Stepper(L10n.tr("settings.gbValue", Int64(model.maxCacheGB)), value: $bindable.maxCacheGB, in: 1...100, step: 1)
                         .onChange(of: model.maxCacheGB) { _, _ in
-                            Task { await model.savePerformanceSettings() }
+                            model.scheduleSavePerformanceSettings(cacheLimitChanged: true)
                         }
                     Button(L10n.tr("common.clear")) {
                         Task { await model.clearLocalCache() }
@@ -767,7 +767,7 @@ struct SettingsView: View {
             ) {
                 Stepper("\(model.maxConcurrentChunks)", value: $bindable.maxConcurrentChunks, in: 1...8)
                     .onChange(of: model.maxConcurrentChunks) { _, _ in
-                        Task { await model.savePerformanceSettings() }
+                        model.scheduleSavePerformanceSettings(cacheLimitChanged: false)
                     }
             }
 
@@ -787,7 +787,7 @@ struct SettingsView: View {
                 .labelsHidden()
                 .frame(width: 170)
                 .onChange(of: model.customChunkLimitGB) { _, _ in
-                    Task { await model.savePerformanceSettings() }
+                    model.scheduleSavePerformanceSettings(cacheLimitChanged: false)
                 }
             }
         }

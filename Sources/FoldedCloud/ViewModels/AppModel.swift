@@ -108,6 +108,7 @@ public final class AppModel {
     private var attemptedThumbnailIDs: Set<String> = []
     private var hasShutDown: Bool = false
     private var daemonReloadTask: Task<Void, Never>?
+    private var perfSaveTask: Task<Void, Never>?
     private let mirrorFolderLock = NSLock()
 
     public init() {
@@ -1332,19 +1333,34 @@ public final class AppModel {
         bringMainWindowToFront()
     }
 
-    public func savePerformanceSettings() async {
-        try? database.setSetting(key: "max_concurrent_chunks", value: String(maxConcurrentChunks))
-        try? database.setSetting(key: "max_cache_gb", value: String(maxCacheGB))
-        try? database.setSetting(key: "custom_chunk_limit_gb", value: String(customChunkLimitGB))
+    public func scheduleSavePerformanceSettings(cacheLimitChanged: Bool = false) {
+        perfSaveTask?.cancel()
+        perfSaveTask = Task(priority: .utility) { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self else { return }
+            await self.savePerformanceSettings(cacheLimitChanged: cacheLimitChanged)
+        }
+    }
 
-        await cacheManager.updateMaxCacheBytes(Int64(maxCacheGB * 1024 * 1024 * 1024))
-        await transferEngine.configure(
-            storageChatID: storageChatID,
-            isPremium: userProfile?.isPremium ?? false,
-            maxConcurrentChunks: maxConcurrentChunks,
-            customChunkLimitGB: customChunkLimitGB,
-            encryptionEnabled: isE2EEEnabled,
-            masterKey: try? keychain.loadMasterKey()
+    public func savePerformanceSettings(cacheLimitChanged: Bool = true) async {
+        let chunks = maxConcurrentChunks
+        let cacheGB = maxCacheGB
+        let chunkGB = customChunkLimitGB
+        let db = self.database
+
+        // Persist settings completely off @MainActor so steppers/pickers never hitch or freeze the UI
+        await Task.detached(priority: .utility) {
+            try? db.setSetting(key: "max_concurrent_chunks", value: String(chunks))
+            try? db.setSetting(key: "max_cache_gb", value: String(cacheGB))
+            try? db.setSetting(key: "custom_chunk_limit_gb", value: String(chunkGB))
+        }.value
+
+        if cacheLimitChanged {
+            await cacheManager.updateMaxCacheBytes(Int64(cacheGB * 1024 * 1024 * 1024))
+        }
+        await transferEngine.updatePerformanceSettings(
+            maxConcurrentChunks: chunks,
+            customChunkLimitGB: chunkGB
         )
     }
 
@@ -1352,7 +1368,7 @@ public final class AppModel {
         maxConcurrentChunks = 3
         maxCacheGB = 10.0
         customChunkLimitGB = (userProfile?.isPremium == true) ? 3.9 : 1.9
-        await savePerformanceSettings()
+        await savePerformanceSettings(cacheLimitChanged: true)
         showBanner(L10n.tr("banner.settingsReset"))
     }
 

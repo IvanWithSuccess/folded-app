@@ -557,10 +557,12 @@ struct AppServicesScenarioTests {
         let data = try Data(contentsOf: manager.launchAgentURL)
         let raw = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
         #expect(raw?["Label"] as? String == AutostartManager.launchAgentLabel)
+        #expect(raw?["AssociatedBundleIdentifiers"] as? [String] == [AppPaths.defaultBundleID])
         #expect(raw?["RunAtLoad"] as? Bool == true)
         #expect(raw?["LimitLoadToSessionType"] as? String == "Aqua")
+        #expect(raw?["ProcessType"] as? String == "Interactive")
         #expect(raw?["ProgramArguments"] as? [String] == [
-            "/usr/bin/open", "-g", "-a", "/Applications/Folded Cloud.app", "--args", "--background"
+            "/Applications/Folded Cloud.app/Contents/MacOS/Folded Cloud", "--background"
         ])
 
         try manager.disable()

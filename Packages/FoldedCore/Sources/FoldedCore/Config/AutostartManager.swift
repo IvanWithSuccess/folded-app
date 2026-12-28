@@ -85,11 +85,17 @@ public struct AutostartManager: Sendable {
     public func writeLaunchAgentPlist() throws {
         try FileManager.default.createDirectory(at: launchAgentsDirectory, withIntermediateDirectories: true)
         let appPath = appBundlePathProvider()
+        let executablePath = Bundle(path: appPath)?.executablePath
+            ?? URL(fileURLWithPath: appPath)
+                .appendingPathComponent("Contents/MacOS/Folded Cloud", isDirectory: false)
+                .path
         let plist: [String: Any] = [
             "Label": Self.launchAgentLabel,
-            "ProgramArguments": ["/usr/bin/open", "-g", "-a", appPath, "--args", "--background"],
+            "AssociatedBundleIdentifiers": [AppPaths.defaultBundleID],
+            "ProgramArguments": [executablePath, "--background"],
             "RunAtLoad": true,
-            "LimitLoadToSessionType": "Aqua"
+            "LimitLoadToSessionType": "Aqua",
+            "ProcessType": "Interactive"
         ]
         let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
         try data.write(to: launchAgentURL, options: .atomic)
