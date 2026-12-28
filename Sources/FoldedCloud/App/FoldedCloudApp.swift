@@ -215,6 +215,12 @@ struct FoldedCloudApp: App {
 struct RootRouterView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
+    @State private var didAutoHideForBackgroundLaunch = false
+
+    private var launchedInBackground: Bool {
+        CommandLine.arguments.contains("--background")
+    }
 
     private var fixedWindowSize: CGSize? {
         switch model.authState {
@@ -253,6 +259,16 @@ struct RootRouterView: View {
         .onAppear {
             model.registerMainWindowOpener {
                 openWindow(id: "main")
+            }
+            if launchedInBackground && model.isAuthenticated && !didAutoHideForBackgroundLaunch {
+                didAutoHideForBackgroundLaunch = true
+                dismissWindow(id: "main")
+            }
+        }
+        .onChange(of: model.isAuthenticated) { _, authed in
+            if launchedInBackground && authed && !didAutoHideForBackgroundLaunch {
+                didAutoHideForBackgroundLaunch = true
+                dismissWindow(id: "main")
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: AppModel.openMainWindowNotification)) { _ in

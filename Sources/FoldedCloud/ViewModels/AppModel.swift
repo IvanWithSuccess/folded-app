@@ -1413,17 +1413,17 @@ public final class AppModel {
     }
 
     public func refreshAutostartState() {
-        let status = SMAppService.mainApp.status
-        autostartEnabled = (status == .enabled)
-        autostartRequiresApproval = (status == .requiresApproval)
+        let state = AutostartManager.shared.currentState()
+        autostartEnabled = state.enabled
+        autostartRequiresApproval = state.requiresApproval
     }
 
     public func setAutostart(_ enabled: Bool) {
         do {
             if enabled {
-                try SMAppService.mainApp.register()
+                try AutostartManager.shared.enable()
             } else {
-                try SMAppService.mainApp.unregister()
+                try AutostartManager.shared.disable()
             }
             refreshAutostartState()
             if enabled && autostartRequiresApproval {

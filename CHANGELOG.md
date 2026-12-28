@@ -3,6 +3,11 @@
 All notable changes to **Folded Cloud (macOS · Swift)** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versioning adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.0.6] — 2026-12-28
+
+### Fixed
+- **Launch at Login (`Operation not permitted`) on Ad-Hoc GitHub Builds:** Added `AutostartManager` with a two-tier macOS autostart strategy — attempts `SMAppService.mainApp.register()` first (for Developer ID builds), and seamlessly falls back to a standard User LaunchAgent (`~/Library/LaunchAgents/com.folded.cloud.autostart.plist`) when macOS rejects ad-hoc signatures with `Operation not permitted`. Also supports `--background` silent Menu Bar startup at login without popping open the Settings window.
+
 ## [2.0.5] — 2026-12-28
 
 ### Performance

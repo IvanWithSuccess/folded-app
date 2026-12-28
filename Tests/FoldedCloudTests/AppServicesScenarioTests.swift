@@ -537,5 +537,34 @@ struct AppServicesScenarioTests {
         // Persisted stat() fast-path MUST skip all 30 unchanged files with ZERO uploads!
         #expect(lock.withLock { uploadCount } == 0)
     }
+
+    @Test("AutostartManager: writes valid LaunchAgent plist with --background flag and cleans up on disable")
+    func testAutostartManagerLaunchAgentFallback() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("folded-autostart-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let manager = AutostartManager(
+            launchAgentsDirectory: dir,
+            appBundlePathProvider: { "/Applications/Folded Cloud.app" }
+        )
+
+        #expect(FileManager.default.fileExists(atPath: manager.launchAgentURL.path) == false)
+
+        try manager.writeLaunchAgentPlist()
+        #expect(FileManager.default.fileExists(atPath: manager.launchAgentURL.path) == true)
+
+        let data = try Data(contentsOf: manager.launchAgentURL)
+        let raw = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        #expect(raw?["Label"] as? String == AutostartManager.launchAgentLabel)
+        #expect(raw?["RunAtLoad"] as? Bool == true)
+        #expect(raw?["LimitLoadToSessionType"] as? String == "Aqua")
+        #expect(raw?["ProgramArguments"] as? [String] == [
+            "/usr/bin/open", "-g", "-a", "/Applications/Folded Cloud.app", "--args", "--background"
+        ])
+
+        try manager.disable()
+        #expect(FileManager.default.fileExists(atPath: manager.launchAgentURL.path) == false)
+    }
 }
 
