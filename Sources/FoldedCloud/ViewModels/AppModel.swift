@@ -1373,7 +1373,7 @@ public final class AppModel {
         }
         do {
             // Pull FIRST so a fresh/empty local DB NEVER overwrites an existing remote manifest!
-            _ = try? await manifestSync.pullManifest()
+            _ = try? await manifestSync.pullManifest(force: true)
             await manifestSync.crawlExternalDocumentsOnce()
             await mirrorEngine.pullCloudUpdatesForAllTwoWayMirrors()
 

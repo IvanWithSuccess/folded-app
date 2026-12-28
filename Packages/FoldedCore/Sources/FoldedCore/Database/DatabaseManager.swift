@@ -7,7 +7,7 @@ public final class DatabaseManager: Sendable {
     public init(path: String) throws {
         var config = Configuration()
         config.foreignKeysEnabled = true
-        config.busyMode = .timeout(5.0)
+        config.busyMode = .timeout(15.0)
         config.prepareDatabase { db in
             if !db.configuration.readonly {
                 try db.execute(sql: "PRAGMA synchronous = NORMAL")
@@ -631,20 +631,21 @@ public final class DatabaseManager: Sendable {
         }
     }
 
-    public func listFiles(category: FileCategory, limit: Int = 200) throws -> [FileRecord] {
+    public func listFiles(category: FileCategory, limit: Int = 200, offset: Int = 0) throws -> [FileRecord] {
         try dbPool.read { db in
+            let safeOffset = max(0, offset)
             switch category {
             case .all:
                 return try FileRecord.fetchAll(
                     db,
-                    sql: "SELECT * FROM files WHERE is_current_version = 1 AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT ?",
-                    arguments: [limit]
+                    sql: "SELECT * FROM files WHERE is_current_version = 1 AND deleted_at IS NULL ORDER BY updated_at DESC, id ASC LIMIT ? OFFSET ?",
+                    arguments: [limit, safeOffset]
                 )
             case .recent:
                 return try FileRecord.fetchAll(
                     db,
-                    sql: "SELECT * FROM files WHERE is_current_version = 1 AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT ?",
-                    arguments: [min(limit, 50)]
+                    sql: "SELECT * FROM files WHERE is_current_version = 1 AND deleted_at IS NULL ORDER BY updated_at DESC, id ASC LIMIT ? OFFSET ?",
+                    arguments: [min(limit, 50), safeOffset]
                 )
             case .media:
                 return try FileRecord.fetchAll(
@@ -653,9 +654,9 @@ public final class DatabaseManager: Sendable {
                         SELECT * FROM files
                         WHERE is_current_version = 1 AND deleted_at IS NULL
                           AND (mime_type LIKE 'image/%' OR mime_type LIKE 'video/%' OR mime_type LIKE 'audio/%')
-                        ORDER BY updated_at DESC LIMIT ?
+                        ORDER BY updated_at DESC, id ASC LIMIT ? OFFSET ?
                         """,
-                    arguments: [limit]
+                    arguments: [limit, safeOffset]
                 )
             case .documents:
                 return try FileRecord.fetchAll(
@@ -665,21 +666,21 @@ public final class DatabaseManager: Sendable {
                         WHERE is_current_version = 1 AND deleted_at IS NULL
                           AND (mime_type LIKE 'application/pdf%' OR mime_type LIKE 'text/%'
                                OR mime_type LIKE 'application/vnd.%' OR mime_type LIKE 'application/msword%')
-                        ORDER BY updated_at DESC LIMIT ?
+                        ORDER BY updated_at DESC, id ASC LIMIT ? OFFSET ?
                         """,
-                    arguments: [limit]
+                    arguments: [limit, safeOffset]
                 )
             case .starred:
                 return try FileRecord.fetchAll(
                     db,
-                    sql: "SELECT * FROM files WHERE is_current_version = 1 AND deleted_at IS NULL AND is_starred = 1 ORDER BY updated_at DESC LIMIT ?",
-                    arguments: [limit]
+                    sql: "SELECT * FROM files WHERE is_current_version = 1 AND deleted_at IS NULL AND is_starred = 1 ORDER BY updated_at DESC, id ASC LIMIT ? OFFSET ?",
+                    arguments: [limit, safeOffset]
                 )
             case .trash:
                 return try FileRecord.fetchAll(
                     db,
-                    sql: "SELECT * FROM files WHERE is_current_version = 1 AND deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT ?",
-                    arguments: [limit]
+                    sql: "SELECT * FROM files WHERE is_current_version = 1 AND deleted_at IS NOT NULL ORDER BY deleted_at DESC, id ASC LIMIT ? OFFSET ?",
+                    arguments: [limit, safeOffset]
                 )
             }
         }
@@ -1589,6 +1590,11 @@ public final class DatabaseManager: Sendable {
         }
     }
 
+    /// Imports a remote manifest snapshot using strict differential upserts.
+    /// Unchanged folders, files, chunks, and notes are skipped completely with ZERO SQLite writes
+    /// and ZERO `change_seq` bumps (preventing 16,000+ item FileProvider reconciliation storms).
+    /// Returns the total number of folders, files, chunks, notes, or attachments actually inserted/updated.
+    @discardableResult
     public func importManifestSnapshot(
         folders: [FolderRecord],
         files: [FileRecord],
@@ -1596,13 +1602,31 @@ public final class DatabaseManager: Sendable {
         notes: [NoteRecord],
         attachments: [NoteAttachmentRecord],
         expectedStorageChatID: Int64? = nil
-    ) throws {
+    ) throws -> Int {
         try dbPool.write { db in
-            let seq = try Self.allocateChangeSeq(db)
+            // Pre-load existing state in single sequential reads (O(N) in RAM instead of 50,000+ per-row SELECTs)
+            var existingFolders = Dictionary(uniqueKeysWithValues: try FolderRecord.fetchAll(db).map { ($0.id, $0) })
+            var existingFiles = Dictionary(uniqueKeysWithValues: try FileRecord.fetchAll(db).map { ($0.id, $0) })
+            let existingChunks = Dictionary(
+                uniqueKeysWithValues: try ChunkRecord.fetchAll(db).map { ("\($0.fileID):\($0.partIndex)", $0) }
+            )
+            var existingNotes = Dictionary(uniqueKeysWithValues: try NoteRecord.fetchAll(db).map { ($0.id, $0) })
+            let existingAttachments = Set(try NoteAttachmentRecord.fetchAll(db).map { "\($0.noteID):\($0.fileID)" })
+
+            var allocatedSeq: Int64? = nil
+            func ensureChangeSeq() throws -> Int64 {
+                if let seq = allocatedSeq { return seq }
+                let next = try Self.allocateChangeSeq(db)
+                allocatedSeq = next
+                return next
+            }
+
+            var changedCount = 0
 
             // Pre-filter files to reject junk and (when expectedStorageChatID is set) any cross-chat leaks
             let chunksByFile = Dictionary(grouping: chunks, by: \.fileID)
             var keptFiles: [FileRecord] = []
+            keptFiles.reserveCapacity(files.count)
             var foldersWithKeptFiles = Set<String>()
             var foldersWithForeignFiles = Set<String>()
 
@@ -1654,17 +1678,25 @@ public final class DatabaseManager: Sendable {
 
             let validFolderIDs = Set(sortedFolders.map(\.id))
             for var folder in sortedFolders {
-                if let pid = folder.parentID, !validFolderIDs.contains(pid) {
-                    if (try FolderRecord.fetchOne(db, key: pid)) == nil {
-                        folder.parentID = nil
+                if let pid = folder.parentID, !validFolderIDs.contains(pid), existingFolders[pid] == nil {
+                    folder.parentID = nil
+                }
+                if let existing = existingFolders[folder.id] {
+                    if existing.updatedAt > folder.updatedAt {
+                        continue
+                    }
+                    if existing.updatedAt == folder.updatedAt
+                        && existing.name == folder.name
+                        && existing.parentID == folder.parentID
+                        && existing.deletedAt == folder.deletedAt
+                        && existing.isStarred == folder.isStarred {
+                        continue
                     }
                 }
-                if let existing = try FolderRecord.fetchOne(db, key: folder.id),
-                   existing.updatedAt > folder.updatedAt {
-                    continue
-                }
-                folder.changeSeq = seq
+                folder.changeSeq = try ensureChangeSeq()
                 try folder.save(db)
+                existingFolders[folder.id] = folder
+                changedCount += 1
                 if folder.deletedAt == nil {
                     try Self.upsertFTS(db, entityID: folder.id, entityType: "folder", title: folder.name, body: "")
                 } else {
@@ -1674,15 +1706,30 @@ public final class DatabaseManager: Sendable {
 
             let keptFileIDs = Set(keptFiles.map(\.id))
             for var file in keptFiles {
-                if let fid = file.folderID, (try FolderRecord.fetchOne(db, key: fid)) == nil {
+                if let fid = file.folderID, existingFolders[fid] == nil {
                     file.folderID = nil
                 }
-                if let existing = try FileRecord.fetchOne(db, key: file.id),
-                   existing.updatedAt > file.updatedAt {
-                    continue
+                if let existing = existingFiles[file.id] {
+                    if existing.updatedAt > file.updatedAt {
+                        continue
+                    }
+                    if existing.updatedAt == file.updatedAt
+                        && existing.name == file.name
+                        && existing.folderID == file.folderID
+                        && existing.deletedAt == file.deletedAt
+                        && existing.isCurrentVersion == file.isCurrentVersion
+                        && existing.size == file.size
+                        && existing.sha256 == file.sha256
+                        && existing.isStarred == file.isStarred
+                        && existing.versionNumber == file.versionNumber
+                        && existing.isEncrypted == file.isEncrypted {
+                        continue
+                    }
                 }
-                file.changeSeq = seq
+                file.changeSeq = try ensureChangeSeq()
                 try file.save(db)
+                existingFiles[file.id] = file
+                changedCount += 1
                 if file.isCurrentVersion && file.deletedAt == nil {
                     try Self.upsertFTS(db, entityID: file.id, entityType: "file", title: file.name, body: "")
                 } else {
@@ -1693,24 +1740,48 @@ public final class DatabaseManager: Sendable {
                 if let targetChatID = expectedStorageChatID, targetChatID != 0, chunk.chatID != targetChatID {
                     continue
                 }
-                if (try FileRecord.fetchOne(db, key: chunk.fileID)) != nil {
-                    try chunk.save(db)
-                }
-            }
-            for note in notes {
-                if let existing = try NoteRecord.fetchOne(db, key: note.id),
-                   existing.updatedAt > note.updatedAt {
+                guard existingFiles[chunk.fileID] != nil else { continue }
+                let cKey = "\(chunk.fileID):\(chunk.partIndex)"
+                if let existing = existingChunks[cKey],
+                   existing.chunkID == chunk.chunkID,
+                   existing.chatID == chunk.chatID,
+                   existing.messageID == chunk.messageID,
+                   existing.tdFileID == chunk.tdFileID,
+                   existing.plainSize == chunk.plainSize,
+                   existing.storedSize == chunk.storedSize,
+                   existing.sha256 == chunk.sha256 {
                     continue
                 }
+                try chunk.save(db)
+                changedCount += 1
+            }
+            for note in notes {
+                if let existing = existingNotes[note.id] {
+                    if existing.updatedAt > note.updatedAt {
+                        continue
+                    }
+                    if existing.updatedAt == note.updatedAt
+                        && existing.title == note.title
+                        && existing.content == note.content
+                        && existing.isPinned == note.isPinned {
+                        continue
+                    }
+                }
                 try note.save(db)
+                existingNotes[note.id] = note
+                changedCount += 1
                 try Self.upsertFTS(db, entityID: note.id, entityType: "note", title: note.title, body: note.content)
             }
             for att in attachments where keptFileIDs.contains(att.fileID) {
-                if (try NoteRecord.fetchOne(db, key: att.noteID)) != nil,
-                   (try FileRecord.fetchOne(db, key: att.fileID)) != nil {
-                    try att.save(db)
-                }
+                let aKey = "\(att.noteID):\(att.fileID)"
+                guard !existingAttachments.contains(aKey),
+                      existingNotes[att.noteID] != nil,
+                      existingFiles[att.fileID] != nil else { continue }
+                try att.save(db)
+                changedCount += 1
             }
+
+            return changedCount
         }
     }
 

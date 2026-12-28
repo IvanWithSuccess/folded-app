@@ -105,9 +105,10 @@ public actor ManifestSyncService {
     }
 
     @discardableResult
-    public func pullManifest() async throws -> Bool {
+    public func pullManifest(force: Bool = false) async throws -> Bool {
         guard storageChatID != 0 else { return false }
         let savedChatID = (try? await tdlib.getSavedMessagesChatID()) ?? storageChatID
+        let lastKnownManifestMsgID = (try? database.getSyncState(key: "manifest_message_id")).flatMap(Int64.init)
         var importedAny = false
         var needsRemoteSelfHeal = false
 
@@ -141,7 +142,15 @@ public actor ManifestSyncService {
             }
         }
 
+        var foundAnyV2Manifest = false
         for docMsg in v2Matches {
+            // Fast-path skip: if the newest remote manifest is the EXACT message we already pushed/imported,
+            // do NOT re-download, decompress, or hold SQLite write locks!
+            if !force, let knownID = lastKnownManifestMsgID, docMsg.messageID == knownID {
+                foundAnyV2Manifest = true
+                break
+            }
+
             do {
                 let localURL = try await tdlib.downloadDocument(
                     chatID: docMsg.chatID,
@@ -149,29 +158,38 @@ public actor ManifestSyncService {
                     remoteFileID: docMsg.remoteFileID,
                     priority: 24
                 )
-                let data = try Data(contentsOf: localURL)
-                let decoded = try ManifestCodec.decodeAny(
-                    data,
-                    savedMessagesChatID: savedChatID,
-                    targetStorageChatID: storageChatID
-                )
-                let manifest = decoded.manifest
-                let hasForeignEntries = manifest.files.contains { $0.storageChatID != storageChatID }
-                    || manifest.chunks.contains { $0.chatID != storageChatID }
+                let db = self.database
+                let targetChat = self.storageChatID
+                let (manifestUpdatedAt, hasForeignEntries, changedCount) = try await Task.detached(priority: .utility) { () throws -> (Int64, Bool, Int) in
+                    let data = try Data(contentsOf: localURL)
+                    let decoded = try ManifestCodec.decodeAny(
+                        data,
+                        savedMessagesChatID: savedChatID,
+                        targetStorageChatID: targetChat
+                    )
+                    let manifest = decoded.manifest
+                    let hasForeign = manifest.files.contains { $0.storageChatID != targetChat }
+                        || manifest.chunks.contains { $0.chatID != targetChat }
+                    let changed = try db.importManifestSnapshot(
+                        folders: manifest.folders,
+                        files: manifest.files,
+                        chunks: manifest.chunks,
+                        notes: manifest.notes,
+                        attachments: manifest.noteAttachments,
+                        expectedStorageChatID: targetChat
+                    )
+                    return (manifest.updatedAt, hasForeign, changed)
+                }.value
+
+                foundAnyV2Manifest = true
                 if hasForeignEntries {
                     needsRemoteSelfHeal = true
                 }
-                try database.importManifestSnapshot(
-                    folders: manifest.folders,
-                    files: manifest.files,
-                    chunks: manifest.chunks,
-                    notes: manifest.notes,
-                    attachments: manifest.noteAttachments,
-                    expectedStorageChatID: storageChatID
-                )
                 try database.setSyncState(key: "manifest_message_id", value: String(docMsg.messageID))
-                try database.setSyncState(key: "last_manifest_pull", value: String(manifest.updatedAt))
-                importedAny = true
+                try database.setSyncState(key: "last_manifest_pull", value: String(manifestUpdatedAt))
+                if changedCount > 0 {
+                    importedAny = true
+                }
                 break
             } catch {
                 continue
@@ -181,7 +199,7 @@ public actor ManifestSyncService {
         // 2. Backward compatibility: import & migrate legacy v1 manifest (#folded_manifest, manifest.json)
         //    if no v2 manifest exists yet OR v1 has never been migrated into this local DB.
         let alreadyMigratedV1 = ((try? database.getSyncState(key: "v1_migrated")) == "1")
-        if !importedAny || !alreadyMigratedV1 {
+        if !foundAnyV2Manifest || !alreadyMigratedV1 {
             let migratedV1 = await pullAndMigrateLegacyV1Manifest(savedMessagesChatID: savedChatID)
             if migratedV1 {
                 importedAny = true
@@ -268,11 +286,11 @@ public actor ManifestSyncService {
         stopBackgroundCrawler()
         crawlerTask = Task(priority: .background) { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(45))
+                try? await Task.sleep(for: .seconds(60))
                 if Task.isCancelled { break }
                 if let self {
-                    // Pull latest manifest & discover new external files on every tick (both channels & Saved Messages)
-                    _ = try? await self.pullManifest()
+                    // Pull latest manifest (skips immediately if messageID unchanged) & discover new external files
+                    _ = try? await self.pullManifest(force: false)
                     await self.crawlExternalDocumentsOnce()
                 }
             }

@@ -140,8 +140,12 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         // Fast path: already materialized in shared App Group cache
         if let cacheEntry = try? database.fetchCacheEntry(fileID: fileID),
            FileManager.default.fileExists(atPath: cacheEntry.pathOnDisk) {
-            try? database.touchCacheEntry(fileID: fileID)
-            let tempCopy = paths.tempDirectory.appendingPathComponent("fp-\(UUID().uuidString)-\(file.name)")
+            // Update LRU timestamp asynchronously so opening a cached file NEVER blocks on SQLite's write lock!
+            let dbRef = database
+            Task.detached(priority: .background) {
+                try? dbRef.touchCacheEntry(fileID: fileID)
+            }
+            let tempCopy = paths.tempDirectory.appendingPathComponent("fp-\(UUID().uuidString)-\(fpItem.filename)")
             do {
                 try FileManager.default.copyItem(at: URL(fileURLWithPath: cacheEntry.pathOnDisk), to: tempCopy)
                 progress.completedUnitCount = progress.totalUnitCount
@@ -178,6 +182,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             } catch is CancellationError {
                 completionBox.value(nil, nil, NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
             } catch {
+                NSLog("FoldedFileProvider fetchContents error for %@: %@", fileID, String(describing: error))
                 if case IPCError.hostNotRunning = error {
                     self.triggerHostOfflineDisconnect()
                 }
@@ -584,12 +589,33 @@ final class FileProviderEnumerator: NSObject, NSFileProviderEnumerator, @uncheck
                 items.append(contentsOf: files.map(FileProviderItem.init(file:)))
             }
         case .workingSet:
-            if let folders = try? database.listAllActiveFolders() {
+            let pageSize = 500
+            let offset: Int
+            if let token = String(data: page.rawValue, encoding: .utf8),
+               token.hasPrefix("offset:"),
+               let parsed = Int(token.dropFirst(7)),
+               parsed >= 0 {
+                offset = parsed
+            } else {
+                offset = 0
+            }
+
+            if offset == 0, let folders = try? database.listAllActiveFolders() {
                 items.append(contentsOf: folders.map(FileProviderItem.init(folder:)))
             }
-            if let files = try? database.listFiles(category: .all, limit: 2000) {
-                items.append(contentsOf: files.map(FileProviderItem.init(file:)))
+            let files = (try? database.listFiles(category: .all, limit: pageSize, offset: offset)) ?? []
+            items.append(contentsOf: files.map(FileProviderItem.init(file:)))
+
+            if !items.isEmpty {
+                observer.didEnumerate(items)
             }
+            if files.count == pageSize {
+                let nextPage = NSFileProviderPage(Data("offset:\(offset + pageSize)".utf8))
+                observer.finishEnumerating(upTo: nextPage)
+            } else {
+                observer.finishEnumerating(upTo: nil)
+            }
+            return
         default:
             break
         }

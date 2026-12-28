@@ -228,13 +228,32 @@ public final class AppGroupIPCServer: @unchecked Sendable {
             let db = self.database
             let reqHandler = self.handler
             Task.detached(priority: .userInitiated) {
+                // Throttle SQLite IPC progress writes (~200ms) so fast downloads don't hammer SQLite write lock
+                final class ProgressWriteGate: @unchecked Sendable {
+                    private let lock = NSLock()
+                    private var lastWriteAt: CFAbsoluteTime = 0
+                    func shouldWrite(done: Int64, total: Int64) -> Bool {
+                        lock.lock()
+                        defer { lock.unlock() }
+                        let now = CFAbsoluteTimeGetCurrent()
+                        if (total > 0 && done >= total) || (now - lastWriteAt) >= 0.2 {
+                            lastWriteAt = now
+                            return true
+                        }
+                        return false
+                    }
+                }
+                let progressGate = ProgressWriteGate()
+
                 do {
                     guard let reqData = job.requestJSON.data(using: .utf8) else {
                         throw IPCError.invalidResponse
                     }
                     let request = try JSONDecoder().decode(IPCRequest.self, from: reqData)
                     let response = try await reqHandler(request) { done, total in
-                        try? db.updateIPCJobProgress(id: job.id, done: done, total: total)
+                        if progressGate.shouldWrite(done: done, total: total) {
+                            try? db.updateIPCJobProgress(id: job.id, done: done, total: total)
+                        }
                     }
                     let respData = try JSONEncoder().encode(response)
                     guard let respStr = String(data: respData, encoding: .utf8) else {

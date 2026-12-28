@@ -3,6 +3,14 @@
 All notable changes to **Folded Cloud (macOS · Swift)** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versioning adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.0.7] — 2026-12-28
+
+### Fixed
+- **Finder `serverUnreachable` (`FP -1004`), Preview/QuickTime Timeouts (`ETIMEDOUT`), and Eviction Failures on Large Libraries (10,000+ Files):**
+  - Made `DatabaseManager.importManifestSnapshot` strictly differential: pre-loads existing rows in RAM and skips unchanged folders, files, chunks, and notes with **0 SQLite writes** and **0 `change_seq` bumps** (previously re-wrote all 16,000+ rows in a single exclusive SQLite transaction every 45 seconds, triggering 5s `SQLITE_BUSY` timeouts in `FoldedFileProvider` and flooding `fileproviderd` with 16,000+ bogus item updates).
+  - Updated `ManifestSyncService.pullManifest` to skip re-downloading/importing already-applied `manifest_message_id` snapshots and only signal `fileproviderd` when actual changes (`changedCount > 0`) were imported.
+  - Increased SQLite `busyMode` timeout to `15s`, throttled `AppGroupIPCServer` progress SQLite writes to `200ms`, moved `FileProviderExtension.fetchContents` cache-hit LRU touch off the critical path, and added paginated `.workingSet` enumeration (`500` items/page) for large libraries.
+
 ## [2.0.6] — 2026-12-28
 
 ### Fixed

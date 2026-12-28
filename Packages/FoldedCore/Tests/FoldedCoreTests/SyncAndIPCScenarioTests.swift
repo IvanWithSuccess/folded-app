@@ -587,5 +587,95 @@ struct SyncAndIPCScenarioTests {
         #expect(try db.fetchFile(id: ownFile.id) != nil)
         #expect(try db.fetchFolder(id: ownFolder.id) != nil)
     }
+
+    @Test("Manifest differential import: unchanged re-import writes 0 rows and never bumps change_seq on existing files")
+    func testManifestDifferentialImportIdempotency() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = try DatabaseManager(url: dir.appendingPathComponent("diff_manifest.sqlite"))
+        let chatID: Int64 = 6512633013
+        let folder = FolderRecord(id: "fld-1", name: "Documents", parentID: nil, createdAt: 1000, updatedAt: 1000)
+
+        var files: [FileRecord] = []
+        var chunks: [ChunkRecord] = []
+        for i in 0..<100 {
+            let f = FileRecord(
+                id: "file-\(i)",
+                name: "doc_\(i).pdf",
+                size: Int64(1024 + i),
+                chunkSize: 1_900_000_000,
+                sha256: "sha-\(i)",
+                folderID: folder.id,
+                storageChatID: chatID,
+                createdAt: 1000,
+                updatedAt: 1000
+            )
+            files.append(f)
+            chunks.append(ChunkRecord(
+                fileID: f.id,
+                chunkID: "chk-\(i)",
+                chatID: chatID,
+                messageID: Int64(10_000 + i),
+                tdFileID: "td-\(i)",
+                partIndex: 0,
+                plainSize: f.size,
+                storedSize: f.size,
+                sha256: "csha-\(i)"
+            ))
+        }
+
+        // 1. Initial import inserts 1 folder + 100 files + 100 chunks = 201 changes
+        let firstChanged = try db.importManifestSnapshot(
+            folders: [folder],
+            files: files,
+            chunks: chunks,
+            notes: [],
+            attachments: [],
+            expectedStorageChatID: chatID
+        )
+        #expect(firstChanged == 201)
+        let seqAfterFirst = try db.currentChangeSequence()
+        #expect(seqAfterFirst > 0)
+
+        // 2. Re-importing the EXACT same snapshot MUST return 0 and MUST NOT bump change_seq!
+        let secondChanged = try db.importManifestSnapshot(
+            folders: [folder],
+            files: files,
+            chunks: chunks,
+            notes: [],
+            attachments: [],
+            expectedStorageChatID: chatID
+        )
+        #expect(secondChanged == 0)
+        #expect(try db.currentChangeSequence() == seqAfterFirst)
+        let emptyDelta = try db.fetchChanges(since: seqAfterFirst)
+        #expect(emptyDelta.files.isEmpty)
+        #expect(emptyDelta.folders.isEmpty)
+
+        // 3. Mutating ONLY 1 file updates ONLY that 1 file in fetchChanges(since:)
+        var updatedFiles = files
+        updatedFiles[42].name = "doc_42_renamed.pdf"
+        updatedFiles[42].updatedAt = 2000
+        let thirdChanged = try db.importManifestSnapshot(
+            folders: [folder],
+            files: updatedFiles,
+            chunks: chunks,
+            notes: [],
+            attachments: [],
+            expectedStorageChatID: chatID
+        )
+        #expect(thirdChanged == 1)
+        let delta = try db.fetchChanges(since: seqAfterFirst)
+        #expect(delta.files.map(\.id) == ["file-42"])
+        #expect(delta.folders.isEmpty)
+
+        // 4. Verify working-set pagination via offset returns every single file without overlap
+        let page1 = try db.listFiles(category: .all, limit: 40, offset: 0)
+        let page2 = try db.listFiles(category: .all, limit: 40, offset: 40)
+        let page3 = try db.listFiles(category: .all, limit: 40, offset: 80)
+        let allIDs = Set((page1 + page2 + page3).map(\.id))
+        #expect(allIDs.count == 100)
+    }
 }
 
