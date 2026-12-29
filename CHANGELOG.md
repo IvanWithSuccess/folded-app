@@ -13,6 +13,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ver
 - **Automatic Stale `tmp/` Sweep:** Added `CacheManager.cleanupStaleTempFiles` (running on startup and every 30 minutes) to remove temporary `fp-*` / staging files older than 1 hour without disturbing active transfers.
 - **Zero-Upload Chunk Reuse & In-Flight Write-Stability Guard:** Renaming, moving, or duplicating unencrypted files in mirrors/Finder reuses verified Telegram chunks in `<1ms` without re-uploading bytes, and `TransferEngine.uploadFile` verifies `(size, mtime)` stability after chunking so half-rendered files modified mid-read are never committed.
 - **Unicode Case-Insensitive APFS Resolution:** `DatabaseManager.findCurrentFile` and `MirrorEngine.reconcileRule` now handle case-insensitive Unicode/Cyrillic filenames cleanly, preventing overwrite ping-pong on default macOS APFS volumes.
+- **Custom Chunk Size Persistence Across Premium & Non-Premium Sessions:** Explicit chunk-size choices (`500 MB`, `1 GB`, `1.9 GB`) selected by Telegram Premium users are now preserved across app restarts instead of resetting to `3.9 GB`, and expired Premium sessions automatically clamp a saved `3.9 GB` selection down to `1.9 GB`.
 
 ## [2.0.7] — 2026-12-28
 

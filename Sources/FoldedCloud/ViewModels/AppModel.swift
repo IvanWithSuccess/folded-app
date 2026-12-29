@@ -339,7 +339,13 @@ public final class AppModel {
         switch state {
         case .ready(let profile):
             self.userProfile = profile
-            if customChunkLimitGB <= 1.9 && profile.isPremium {
+            let hasSavedCustomChunkSetting = ((try? database.getSetting(key: "custom_chunk_limit_gb")) != nil)
+            if !profile.isPremium && customChunkLimitGB > 1.9 {
+                // Clamp saved 3.9 GB preset cleanly if Telegram Premium expired
+                customChunkLimitGB = 1.9
+                try? database.setSetting(key: "custom_chunk_limit_gb", value: "1.9")
+            } else if profile.isPremium && !hasSavedCustomChunkSetting && customChunkLimitGB <= 1.9 {
+                // Default fresh Premium logins to 3.9 GB without overriding an explicit user choice (0.5 / 1.0 / 1.9 GB)
                 customChunkLimitGB = 3.9
             }
             await onAuthenticated(profile: profile)

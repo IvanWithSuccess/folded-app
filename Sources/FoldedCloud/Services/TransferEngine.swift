@@ -305,11 +305,12 @@ public actor TransferEngine {
                     sha256: donor.sha256
                 )
             }
+            let donorChunkSize = donorChunks.map(\.plainSize).max() ?? maxChunkBytes
             let newRecord = FileRecord(
                 id: fileID,
                 name: fileName,
                 size: totalSize,
-                chunkSize: maxChunkBytes,
+                chunkSize: max(1, donorChunkSize),
                 sha256: plainSHA,
                 folderID: folderID,
                 storageChatID: activeChatID,

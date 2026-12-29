@@ -779,16 +779,25 @@ struct SettingsView: View {
                 title: L10n.tr("settings.chunkSizeTitle"),
                 subtitle: L10n.tr("settings.chunkSizeSub")
             ) {
-                Picker("", selection: $bindable.customChunkLimitGB) {
+                Picker("", selection: Binding(
+                    get: {
+                        let valid = chunkPresets.map(\.gb)
+                        if valid.contains(model.customChunkLimitGB) {
+                            return model.customChunkLimitGB
+                        }
+                        return valid.last ?? 1.9
+                    },
+                    set: { newVal in
+                        model.customChunkLimitGB = newVal
+                        model.scheduleSavePerformanceSettings(cacheLimitChanged: false)
+                    }
+                )) {
                     ForEach(chunkPresets, id: \.gb) { preset in
                         Text(preset.label).tag(preset.gb)
                     }
                 }
                 .labelsHidden()
                 .frame(width: 170)
-                .onChange(of: model.customChunkLimitGB) { _, _ in
-                    model.scheduleSavePerformanceSettings(cacheLimitChanged: false)
-                }
             }
         }
     }
