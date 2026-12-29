@@ -201,6 +201,21 @@ public final class DatabaseManager: Sendable {
             try db.execute(sql: "ALTER TABLE mirror_file_state ADD COLUMN last_local_mtime REAL")
         }
 
+        migrator.registerMigration("v7_deletion_tombstones") { db in
+            try db.execute(sql: """
+                CREATE TABLE deletion_tombstones (
+                    entity_id TEXT NOT NULL,
+                    entity_type TEXT NOT NULL,
+                    storage_chat_id INTEGER NOT NULL DEFAULT 0,
+                    deleted_at INTEGER NOT NULL,
+                    change_seq INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (entity_id, entity_type)
+                );
+                CREATE INDEX idx_tombstones_seq ON deletion_tombstones(change_seq);
+                CREATE INDEX idx_tombstones_chat ON deletion_tombstones(storage_chat_id, deleted_at);
+                """)
+        }
+
         return migrator
     }
 
@@ -458,6 +473,8 @@ public final class DatabaseManager: Sendable {
 
             var deletedFileIDs: [String] = []
             var candidateChunks: [ChunkRecord] = []
+            let now = Int64(Date().timeIntervalSince1970)
+            let seq = try Self.allocateChangeSeq(db)
 
             for fid in folderIDs {
                 let filesInFolder = try FileRecord.fetchAll(
@@ -467,23 +484,48 @@ public final class DatabaseManager: Sendable {
                 )
                 for file in filesInFolder {
                     let rootID = file.versionOf ?? file.id
-                    let verIDs = try String.fetchAll(
+                    let verRows = try FileRecord.fetchAll(
                         db,
-                        sql: "SELECT id FROM files WHERE id = ? OR version_of = ?",
+                        sql: "SELECT * FROM files WHERE id = ? OR version_of = ?",
                         arguments: [rootID, rootID]
                     )
-                    for vid in verIDs {
-                        let chunks = try ChunkRecord.fetchAll(db, sql: "SELECT * FROM chunks WHERE file_id = ?", arguments: [vid])
+                    for row in verRows {
+                        let chunks = try ChunkRecord.fetchAll(db, sql: "SELECT * FROM chunks WHERE file_id = ?", arguments: [row.id])
                         candidateChunks.append(contentsOf: chunks)
-                        try Self.removeFTS(db, entityID: vid, entityType: "file")
-                        deletedFileIDs.append(vid)
+                        try Self.removeFTS(db, entityID: row.id, entityType: "file")
+                        deletedFileIDs.append(row.id)
+                        let ts = FoldedDeletionTombstone(
+                            entityID: row.id,
+                            entityType: "file",
+                            storageChatID: row.storageChatID,
+                            deletedAt: now,
+                            changeSeq: seq
+                        )
+                        try ts.save(db)
                     }
+                    // Ensure canonical rootID tombstone is also recorded even if v1 row was missing
+                    let rootTS = FoldedDeletionTombstone(
+                        entityID: rootID,
+                        entityType: "file",
+                        storageChatID: file.storageChatID,
+                        deletedAt: now,
+                        changeSeq: seq
+                    )
+                    try rootTS.save(db)
                     try db.execute(
                         sql: "DELETE FROM files WHERE id = ? OR version_of = ?",
                         arguments: [rootID, rootID]
                     )
                 }
                 try Self.removeFTS(db, entityID: fid, entityType: "folder")
+                let folderTS = FoldedDeletionTombstone(
+                    entityID: fid,
+                    entityType: "folder",
+                    storageChatID: 0,
+                    deletedAt: now,
+                    changeSeq: seq
+                )
+                try folderTS.save(db)
             }
 
             try db.execute(sql: "DELETE FROM folders WHERE id = ?", arguments: [id])
@@ -580,9 +622,32 @@ public final class DatabaseManager: Sendable {
         }
     }
 
+    private static func resolveCurrentVersionFile(_ db: Database, idOrRootID: String) throws -> FileRecord? {
+        if let exact = try FileRecord.fetchOne(db, key: idOrRootID), exact.isCurrentVersion {
+            return exact
+        }
+        let found = try FileRecord.fetchOne(db, key: idOrRootID)
+        let rootID = found?.versionOf ?? idOrRootID
+        if let current = try FileRecord.fetchOne(
+            db,
+            sql: "SELECT * FROM files WHERE (id = ? OR version_of = ?) AND is_current_version = 1 LIMIT 1",
+            arguments: [rootID, rootID]
+        ) {
+            return current
+        }
+        return found
+    }
+
     public func fetchFile(id: String) throws -> FileRecord? {
         try dbPool.read { db in
             try FileRecord.fetchOne(db, key: id)
+        }
+    }
+
+    /// Resolves the active `is_current_version = 1` row for either a specific version ID or canonical root ID (`versionOf ?? id`).
+    public func fetchCurrentVersionFile(idOrRootID: String) throws -> FileRecord? {
+        try dbPool.read { db in
+            try Self.resolveCurrentVersionFile(db, idOrRootID: idOrRootID)
         }
     }
 
@@ -596,21 +661,56 @@ public final class DatabaseManager: Sendable {
         }
     }
 
+    /// Looks up an existing unencrypted file's verified Telegram chunks matching `(sha256, size, storageChatID)`
+    /// so local mirror renames/moves/duplicates reuse existing cloud chunks in <1ms without re-uploading bytes!
+    /// (Never used for E2EE files because E2EE AAD binds chunks cryptographically to their specific `fileID`.)
+    public func findReusableUnencryptedChunks(sha256: String, size: Int64, storageChatID: Int64) throws -> [ChunkRecord]? {
+        guard !sha256.isEmpty, size > 0, storageChatID != 0 else { return nil }
+        return try dbPool.read { db in
+            guard let donor = try FileRecord.fetchOne(
+                db,
+                sql: """
+                    SELECT * FROM files
+                    WHERE sha256 = ? AND size = ? AND storage_chat_id = ? AND is_encrypted = 0 AND is_external = 0
+                    LIMIT 1
+                    """,
+                arguments: [sha256, size, storageChatID]
+            ) else {
+                return nil
+            }
+            let chunks = try ChunkRecord.fetchAll(
+                db,
+                sql: "SELECT * FROM chunks WHERE file_id = ? ORDER BY part_index ASC",
+                arguments: [donor.id]
+            )
+            guard !chunks.isEmpty else { return nil }
+            let totalPlain = chunks.reduce(Int64(0)) { $0 + $1.plainSize }
+            let contiguous = chunks.enumerated().allSatisfy { $0.offset == $0.element.partIndex && $0.element.messageID != 0 }
+            guard totalPlain == size && contiguous else { return nil }
+            return chunks
+        }
+    }
+
     public func findCurrentFile(name: String, folderID: String?) throws -> FileRecord? {
         try dbPool.read { db in
+            let candidates: [FileRecord]
             if let folderID {
-                return try FileRecord.fetchOne(
+                candidates = try FileRecord.fetchAll(
                     db,
-                    sql: "SELECT * FROM files WHERE name = ? AND folder_id = ? AND is_current_version = 1 AND deleted_at IS NULL LIMIT 1",
-                    arguments: [name, folderID]
+                    sql: "SELECT * FROM files WHERE folder_id = ? AND is_current_version = 1 AND deleted_at IS NULL",
+                    arguments: [folderID]
                 )
             } else {
-                return try FileRecord.fetchOne(
+                candidates = try FileRecord.fetchAll(
                     db,
-                    sql: "SELECT * FROM files WHERE name = ? AND folder_id IS NULL AND is_current_version = 1 AND deleted_at IS NULL LIMIT 1",
-                    arguments: [name]
+                    sql: "SELECT * FROM files WHERE folder_id IS NULL AND is_current_version = 1 AND deleted_at IS NULL"
                 )
             }
+            if let exact = candidates.first(where: { $0.name == name }) {
+                return exact
+            }
+            // Case-insensitive APFS fallback (handles both ASCII and non-ASCII/Cyrillic filenames!)
+            return candidates.first { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }
         }
     }
 
@@ -738,7 +838,8 @@ public final class DatabaseManager: Sendable {
 
     public func renameFile(id: String, newName: String) throws -> FileRecord? {
         try dbPool.write { db in
-            guard var file = try FileRecord.fetchOne(db, key: id) else { return nil }
+            guard var file = try Self.resolveCurrentVersionFile(db, idOrRootID: id) else { return nil }
+            let targetID = file.id
             let oldName = file.name
             file.name = newName
             file.mimeType = FileRecord.inferMimeType(from: newName)
@@ -748,29 +849,36 @@ public final class DatabaseManager: Sendable {
             let existingBody = try String.fetchOne(
                 db,
                 sql: "SELECT body FROM search_fts WHERE entity_id = ? AND entity_type = 'file'",
-                arguments: [id]
+                arguments: [targetID]
             ) ?? ""
-            try Self.upsertFTS(db, entityID: id, entityType: "file", title: newName, body: existingBody)
-            try Self.logActivity(db, itemID: id, itemName: newName, itemType: "FILE", actionType: "RENAME", details: "\(oldName) -> \(newName)")
+            try Self.upsertFTS(db, entityID: targetID, entityType: "file", title: newName, body: existingBody)
+            try Self.logActivity(db, itemID: targetID, itemName: newName, itemType: "FILE", actionType: "RENAME", details: "\(oldName) -> \(newName)")
             return file
         }
     }
 
     public func moveFile(id: String, newFolderID: String?) throws -> FileRecord? {
         try dbPool.write { db in
-            guard var file = try FileRecord.fetchOne(db, key: id) else { return nil }
+            guard var file = try Self.resolveCurrentVersionFile(db, idOrRootID: id) else { return nil }
+            let rootID = file.versionOf ?? file.id
+            let now = Int64(Date().timeIntervalSince1970)
             file.folderID = newFolderID
-            file.updatedAt = Int64(Date().timeIntervalSince1970)
+            file.updatedAt = now
             file.changeSeq = try Self.allocateChangeSeq(db)
             try file.update(db)
-            try Self.logActivity(db, itemID: id, itemName: file.name, itemType: "FILE", actionType: "MOVE", details: newFolderID ?? "root")
+            // Keep historical versions in the same folder subtree so folder delete/stats stay consistent
+            try db.execute(
+                sql: "UPDATE files SET folder_id = ? WHERE (id = ? OR version_of = ?) AND id != ?",
+                arguments: [newFolderID, rootID, rootID, file.id]
+            )
+            try Self.logActivity(db, itemID: file.id, itemName: file.name, itemType: "FILE", actionType: "MOVE", details: newFolderID ?? "root")
             return file
         }
     }
 
     public func toggleFileStarred(id: String) throws -> Bool {
         try dbPool.write { db in
-            guard var file = try FileRecord.fetchOne(db, key: id) else { return false }
+            guard var file = try Self.resolveCurrentVersionFile(db, idOrRootID: id) else { return false }
             file.isStarred.toggle()
             file.updatedAt = Int64(Date().timeIntervalSince1970)
             file.changeSeq = try Self.allocateChangeSeq(db)
@@ -781,19 +889,29 @@ public final class DatabaseManager: Sendable {
 
     public func softDeleteFile(id: String) throws {
         try dbPool.write { db in
+            guard let file = try Self.resolveCurrentVersionFile(db, idOrRootID: id) else { return }
+            let rootID = file.versionOf ?? file.id
             let now = Int64(Date().timeIntervalSince1970)
             let seq = try Self.allocateChangeSeq(db)
             try db.execute(
-                sql: "UPDATE files SET deleted_at = ?, updated_at = ?, change_seq = ? WHERE id = ?",
-                arguments: [now, now, seq, id]
+                sql: "UPDATE files SET deleted_at = ?, updated_at = ?, change_seq = ? WHERE id = ? OR version_of = ?",
+                arguments: [now, now, seq, rootID, rootID]
             )
-            try Self.removeFTS(db, entityID: id, entityType: "file")
+            let allIDs = try String.fetchAll(
+                db,
+                sql: "SELECT id FROM files WHERE id = ? OR version_of = ?",
+                arguments: [rootID, rootID]
+            )
+            for vid in allIDs {
+                try Self.removeFTS(db, entityID: vid, entityType: "file")
+            }
         }
     }
 
     public func restoreDeletedFile(id: String) throws {
         try dbPool.write { db in
-            guard var file = try FileRecord.fetchOne(db, key: id) else { return }
+            guard var file = try Self.resolveCurrentVersionFile(db, idOrRootID: id) else { return }
+            let rootID = file.versionOf ?? file.id
             // If parent folder no longer exists or is still in Trash, promote file cleanly to root
             if let folderID = file.folderID {
                 let parent = try FolderRecord.fetchOne(db, key: folderID)
@@ -801,10 +919,16 @@ public final class DatabaseManager: Sendable {
                     file.folderID = nil
                 }
             }
+            let now = Int64(Date().timeIntervalSince1970)
+            let seq = try Self.allocateChangeSeq(db)
             file.deletedAt = nil
-            file.updatedAt = Int64(Date().timeIntervalSince1970)
-            file.changeSeq = try Self.allocateChangeSeq(db)
+            file.updatedAt = now
+            file.changeSeq = seq
             try file.update(db)
+            try db.execute(
+                sql: "UPDATE files SET deleted_at = NULL, folder_id = ?, updated_at = ? WHERE (id = ? OR version_of = ?) AND id != ?",
+                arguments: [file.folderID, now, rootID, rootID, file.id]
+            )
             if file.isCurrentVersion {
                 try Self.upsertFTS(db, entityID: file.id, entityType: "file", title: file.name, body: "")
             }
@@ -813,26 +937,48 @@ public final class DatabaseManager: Sendable {
 
     public func permanentlyDeleteFileWithVersions(id: String) throws -> [ChunkRecord] {
         try dbPool.write { db in
-            guard let target = try FileRecord.fetchOne(db, key: id) else { return [] }
+            guard let target = try Self.resolveCurrentVersionFile(db, idOrRootID: id) else { return [] }
             let rootID = target.versionOf ?? target.id
-            let fileIDs = try String.fetchAll(
+            let fileRows = try FileRecord.fetchAll(
                 db,
-                sql: "SELECT id FROM files WHERE id = ? OR version_of = ?",
+                sql: "SELECT * FROM files WHERE id = ? OR version_of = ?",
                 arguments: [rootID, rootID]
             )
+            let now = Int64(Date().timeIntervalSince1970)
+            let seq = try Self.allocateChangeSeq(db)
             var allChunks: [ChunkRecord] = []
-            for fid in fileIDs {
-                let chunks = try ChunkRecord.fetchAll(db, sql: "SELECT * FROM chunks WHERE file_id = ?", arguments: [fid])
+            for row in fileRows {
+                let chunks = try ChunkRecord.fetchAll(db, sql: "SELECT * FROM chunks WHERE file_id = ?", arguments: [row.id])
                 allChunks.append(contentsOf: chunks)
-                try Self.removeFTS(db, entityID: fid, entityType: "file")
+                try Self.removeFTS(db, entityID: row.id, entityType: "file")
+                let ts = FoldedDeletionTombstone(
+                    entityID: row.id,
+                    entityType: "file",
+                    storageChatID: row.storageChatID,
+                    deletedAt: now,
+                    changeSeq: seq
+                )
+                try ts.save(db)
             }
+            let rootTS = FoldedDeletionTombstone(
+                entityID: rootID,
+                entityType: "file",
+                storageChatID: target.storageChatID,
+                deletedAt: now,
+                changeSeq: seq
+            )
+            try rootTS.save(db)
+
             try db.execute(
                 sql: "DELETE FROM files WHERE id = ? OR version_of = ?",
                 arguments: [rootID, rootID]
             )
             // Only return Telegram chunks that are no longer referenced by any duplicated/remaining file
             var unreferenced: [ChunkRecord] = []
+            var seenKeys = Set<String>()
             for chunk in allChunks {
+                let key = "\(chunk.chatID):\(chunk.messageID)"
+                guard seenKeys.insert(key).inserted else { continue }
                 let remaining = try Int.fetchOne(
                     db,
                     sql: "SELECT COUNT(*) FROM chunks WHERE chat_id = ? AND message_id = ?",
@@ -848,11 +994,11 @@ public final class DatabaseManager: Sendable {
 
     public func duplicateFile(id: String, intoFolderID targetFolderID: String?) throws -> FileRecord? {
         try dbPool.write { db in
-            guard let source = try FileRecord.fetchOne(db, key: id) else { return nil }
+            guard let source = try Self.resolveCurrentVersionFile(db, idOrRootID: id) else { return nil }
             let sourceChunks = try ChunkRecord.fetchAll(
                 db,
                 sql: "SELECT * FROM chunks WHERE file_id = ? ORDER BY part_index ASC",
-                arguments: [id]
+                arguments: [source.id]
             )
             let uniqueName = try Self.makeUniqueFileName(baseName: source.name, inFolderID: targetFolderID, db: db)
             let now = Int64(Date().timeIntervalSince1970)
@@ -1098,6 +1244,8 @@ public final class DatabaseManager: Sendable {
     public struct ChangeBatch: Sendable {
         public let folders: [FolderRecord]
         public let files: [FileRecord]
+        public let permanentlyDeletedFolderIDs: [String]
+        public let permanentlyDeletedFileIDs: [String]
         public let latestSeq: Int64
     }
 
@@ -1113,11 +1261,24 @@ public final class DatabaseManager: Sendable {
                 sql: "SELECT * FROM files WHERE change_seq > ? AND is_current_version = 1 ORDER BY change_seq ASC",
                 arguments: [seq]
             )
+            let tombstones = try FoldedDeletionTombstone.fetchAll(
+                db,
+                sql: "SELECT * FROM deletion_tombstones WHERE change_seq > ? ORDER BY change_seq ASC",
+                arguments: [seq]
+            )
+            let delFolders = tombstones.filter { $0.entityType == "folder" }.map(\.entityID)
+            let delFiles = tombstones.filter { $0.entityType == "file" }.map(\.entityID)
             let latest = try Int64.fetchOne(
                 db,
                 sql: "SELECT CAST(value AS INTEGER) FROM sync_state WHERE key = 'change_seq'"
             ) ?? seq
-            return ChangeBatch(folders: folders, files: files, latestSeq: latest)
+            return ChangeBatch(
+                folders: folders,
+                files: files,
+                permanentlyDeletedFolderIDs: delFolders,
+                permanentlyDeletedFileIDs: delFiles,
+                latestSeq: latest
+            )
         }
     }
 
@@ -1590,10 +1751,34 @@ public final class DatabaseManager: Sendable {
         }
     }
 
-    /// Imports a remote manifest snapshot using strict differential upserts.
+    /// Returns permanent-deletion tombstones for `storageChatID` (plus folder tombstones where `storageChatID == 0`),
+    /// pruning ancient tombstones older than `maxAgeSeconds` (default 90 days) so manifests stay compact.
+    public func listTombstones(
+        storageChatID: Int64? = nil,
+        maxAgeSeconds: Int64 = 90 * 24 * 3600
+    ) throws -> [FoldedDeletionTombstone] {
+        let cutoff = Int64(Date().timeIntervalSince1970) - maxAgeSeconds
+        return try dbPool.write { db in
+            try db.execute(sql: "DELETE FROM deletion_tombstones WHERE deleted_at < ?", arguments: [cutoff])
+            if let chatID = storageChatID, chatID != 0 {
+                return try FoldedDeletionTombstone.fetchAll(
+                    db,
+                    sql: "SELECT * FROM deletion_tombstones WHERE storage_chat_id = ? OR storage_chat_id = 0 ORDER BY deleted_at ASC",
+                    arguments: [chatID]
+                )
+            } else {
+                return try FoldedDeletionTombstone.fetchAll(
+                    db,
+                    sql: "SELECT * FROM deletion_tombstones ORDER BY deleted_at ASC"
+                )
+            }
+        }
+    }
+
+    /// Imports a remote manifest snapshot using strict differential upserts and permanent-deletion tombstones.
     /// Unchanged folders, files, chunks, and notes are skipped completely with ZERO SQLite writes
     /// and ZERO `change_seq` bumps (preventing 16,000+ item FileProvider reconciliation storms).
-    /// Returns the total number of folders, files, chunks, notes, or attachments actually inserted/updated.
+    /// Returns the total number of folders, files, chunks, notes, attachments, or tombstones actually applied.
     @discardableResult
     public func importManifestSnapshot(
         folders: [FolderRecord],
@@ -1601,6 +1786,7 @@ public final class DatabaseManager: Sendable {
         chunks: [ChunkRecord],
         notes: [NoteRecord],
         attachments: [NoteAttachmentRecord],
+        tombstones: [FoldedDeletionTombstone] = [],
         expectedStorageChatID: Int64? = nil
     ) throws -> Int {
         try dbPool.write { db in
@@ -1612,6 +1798,9 @@ public final class DatabaseManager: Sendable {
             )
             var existingNotes = Dictionary(uniqueKeysWithValues: try NoteRecord.fetchAll(db).map { ($0.id, $0) })
             let existingAttachments = Set(try NoteAttachmentRecord.fetchAll(db).map { "\($0.noteID):\($0.fileID)" })
+            var existingTombstones = Dictionary(
+                uniqueKeysWithValues: try FoldedDeletionTombstone.fetchAll(db).map { ("\($0.entityType):\($0.entityID)", $0) }
+            )
 
             var allocatedSeq: Int64? = nil
             func ensureChangeSeq() throws -> Int64 {
@@ -1622,6 +1811,61 @@ public final class DatabaseManager: Sendable {
             }
 
             var changedCount = 0
+
+            // 0. Merge & apply permanent-deletion tombstones FIRST so permanently deleted items on Mac #1
+            //    are purged on Mac #2 and never resurrect back into the manifest!
+            for var ts in tombstones {
+                if let targetChatID = expectedStorageChatID, targetChatID != 0,
+                   ts.storageChatID != 0, ts.storageChatID != targetChatID {
+                    continue
+                }
+                let tsKey = "\(ts.entityType):\(ts.entityID)"
+                var needsSave = false
+                if let prev = existingTombstones[tsKey] {
+                    if ts.deletedAt > prev.deletedAt {
+                        ts.changeSeq = prev.changeSeq
+                        needsSave = true
+                    }
+                } else {
+                    ts.changeSeq = 0
+                    needsSave = true
+                }
+
+                if ts.entityType == "file" {
+                    // Purge matching file and any sibling versions whose updatedAt <= ts.deletedAt
+                    let victims = existingFiles.values.filter {
+                        ($0.id == ts.entityID || $0.versionOf == ts.entityID) && $0.updatedAt <= ts.deletedAt
+                    }
+                    if !victims.isEmpty {
+                        let seq = try ensureChangeSeq()
+                        ts.changeSeq = seq
+                        needsSave = true
+                        for v in victims {
+                            try db.execute(sql: "DELETE FROM file_cache WHERE file_id = ?", arguments: [v.id])
+                            try db.execute(sql: "DELETE FROM chunks WHERE file_id = ?", arguments: [v.id])
+                            try db.execute(sql: "DELETE FROM files WHERE id = ?", arguments: [v.id])
+                            try Self.removeFTS(db, entityID: v.id, entityType: "file")
+                            existingFiles.removeValue(forKey: v.id)
+                            changedCount += 1
+                        }
+                    }
+                } else if ts.entityType == "folder" {
+                    if let victim = existingFolders[ts.entityID], victim.updatedAt <= ts.deletedAt {
+                        let seq = try ensureChangeSeq()
+                        ts.changeSeq = seq
+                        needsSave = true
+                        try db.execute(sql: "DELETE FROM folders WHERE id = ?", arguments: [victim.id])
+                        try Self.removeFTS(db, entityID: victim.id, entityType: "folder")
+                        existingFolders.removeValue(forKey: victim.id)
+                        changedCount += 1
+                    }
+                }
+
+                if needsSave {
+                    try ts.save(db)
+                    existingTombstones[tsKey] = ts
+                }
+            }
 
             // Pre-filter files to reject junk and (when expectedStorageChatID is set) any cross-chat leaks
             let chunksByFile = Dictionary(grouping: chunks, by: \.fileID)
@@ -1678,6 +1922,9 @@ public final class DatabaseManager: Sendable {
 
             let validFolderIDs = Set(sortedFolders.map(\.id))
             for var folder in sortedFolders {
+                if let ts = existingTombstones["folder:\(folder.id)"], ts.deletedAt >= folder.updatedAt {
+                    continue
+                }
                 if let pid = folder.parentID, !validFolderIDs.contains(pid), existingFolders[pid] == nil {
                     folder.parentID = nil
                 }
@@ -1706,6 +1953,12 @@ public final class DatabaseManager: Sendable {
 
             let keptFileIDs = Set(keptFiles.map(\.id))
             for var file in keptFiles {
+                if let ts = existingTombstones["file:\(file.id)"], ts.deletedAt >= file.updatedAt {
+                    continue
+                }
+                if let rootTS = existingTombstones["file:\(file.canonicalRootID)"], rootTS.deletedAt >= file.updatedAt {
+                    continue
+                }
                 if let fid = file.folderID, existingFolders[fid] == nil {
                     file.folderID = nil
                 }
@@ -1794,6 +2047,7 @@ public final class DatabaseManager: Sendable {
                 DELETE FROM file_cache;
                 DELETE FROM mirror_file_state;
                 DELETE FROM mirror_rules;
+                DELETE FROM deletion_tombstones;
                 DELETE FROM files;
                 DELETE FROM folders;
                 DELETE FROM activity_log;

@@ -73,22 +73,77 @@ public actor ManifestSyncService {
 
         let targetChat = storageChatID
         let db = self.database
+
+        // Pull-merge before push: if another Mac published a newer remote manifest while our debounce
+        // was waiting (or while this Mac was asleep), merge it into SQLite FIRST so neither Mac ever
+        // overwrites files or tombstones uploaded by the other!
+        var obsoleteManifestMsgIDs = Set<Int64>()
+        if let prevKnown = (try? db.getSyncState(key: "manifest_message_id")).flatMap(Int64.init) {
+            obsoleteManifestMsgIDs.insert(prevKnown)
+        }
+        let remoteManifests = (try? await tdlib.searchDocumentMessages(
+            chatID: targetChat,
+            query: FoldedManifestV2.hashtag,
+            limit: 3
+        )) ?? []
+        if let newestRemote = remoteManifests.first {
+            let knownID = (try? db.getSyncState(key: "manifest_message_id")).flatMap(Int64.init)
+            for msg in remoteManifests {
+                obsoleteManifestMsgIDs.insert(msg.messageID)
+            }
+            if newestRemote.messageID != knownID {
+                let savedChatID = (try? await tdlib.getSavedMessagesChatID()) ?? targetChat
+                if let localURL = try? await tdlib.downloadDocument(
+                    chatID: newestRemote.chatID,
+                    messageID: newestRemote.messageID,
+                    remoteFileID: newestRemote.remoteFileID,
+                    priority: 24
+                ) {
+                    let mergedChanges = (try? await Task.detached(priority: .utility) { () -> Int in
+                        let data = try Data(contentsOf: localURL)
+                        let decoded = try ManifestCodec.decodeAny(
+                            data,
+                            savedMessagesChatID: savedChatID,
+                            targetStorageChatID: targetChat
+                        )
+                        let m = decoded.manifest
+                        return try db.importManifestSnapshot(
+                            folders: m.folders,
+                            files: m.files,
+                            chunks: m.chunks,
+                            notes: m.notes,
+                            attachments: m.noteAttachments,
+                            tombstones: m.tombstones,
+                            expectedStorageChatID: targetChat
+                        )
+                    }.value) ?? 0
+                    if mergedChanges > 0 {
+                        await registrar.scheduleSignalChanges()
+                        if let onFilesUpdated {
+                            Task(priority: .utility) { await onFilesUpdated() }
+                        }
+                    }
+                }
+            }
+        }
+
         let manifestURL = paths.rootDirectory.appendingPathComponent(FoldedManifestV2.fileName)
-        let (manifestUpdatedAt, previousMsgID) = try await Task.detached(priority: .utility) {
+        let manifestUpdatedAt = try await Task.detached(priority: .utility) {
             let snap = try db.exportFullSnapshot(storageChatID: targetChat)
+            let tombstones = try db.listTombstones(storageChatID: targetChat)
             let manifest = FoldedManifestV2(
                 storageChatID: targetChat,
                 folders: snap.folders,
                 files: snap.files,
                 chunks: snap.chunks,
                 notes: snap.notes,
-                noteAttachments: snap.attachments
+                noteAttachments: snap.attachments,
+                tombstones: tombstones
             )
             let compressed = try ManifestCodec.encodeCompressed(manifest)
             // Store manifest persistently (atomic overwrite) so TDLib can safely finish/retry uploads across restarts
             try compressed.write(to: manifestURL, options: .atomic)
-            let prev = (try? db.getSyncState(key: "manifest_message_id")).flatMap(Int64.init)
-            return (manifest.updatedAt, prev)
+            return manifest.updatedAt
         }.value
 
         let uploaded = try await tdlib.uploadDocument(
@@ -99,8 +154,9 @@ public actor ManifestSyncService {
         try database.setSyncState(key: "manifest_message_id", value: String(uploaded.messageID))
         try database.setSyncState(key: "last_manifest_push", value: String(manifestUpdatedAt))
 
-        if let previousMsgID, previousMsgID != uploaded.messageID {
-            try? await tdlib.deleteMessages(chatID: storageChatID, messageIDs: [previousMsgID])
+        obsoleteManifestMsgIDs.remove(uploaded.messageID)
+        if !obsoleteManifestMsgIDs.isEmpty {
+            try? await tdlib.deleteMessages(chatID: storageChatID, messageIDs: Array(obsoleteManifestMsgIDs))
         }
     }
 
@@ -176,6 +232,7 @@ public actor ManifestSyncService {
                         chunks: manifest.chunks,
                         notes: manifest.notes,
                         attachments: manifest.noteAttachments,
+                        tombstones: manifest.tombstones,
                         expectedStorageChatID: targetChat
                     )
                     return (manifest.updatedAt, hasForeign, changed)

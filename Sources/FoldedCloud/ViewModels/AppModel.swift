@@ -5,6 +5,7 @@ import Foundation
 import Observation
 import ServiceManagement
 import UniformTypeIdentifiers
+@preconcurrency import UserNotifications
 
 public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
     case general
@@ -109,6 +110,8 @@ public final class AppModel {
     private var hasShutDown: Bool = false
     private var daemonReloadTask: Task<Void, Never>?
     private var perfSaveTask: Task<Void, Never>?
+    private var tempCleanupTask: Task<Void, Never>?
+    private var lastE2EENotificationAt: Date = .distantPast
     private let mirrorFolderLock = NSLock()
 
     public init() {
@@ -211,6 +214,9 @@ public final class AppModel {
         // Start App Group IPC server so FoldedFileProvider.appex communicates reliably with our daemon
         startIPCServer()
 
+        // Background sweep of stale `tmp/fp-*` files (> 1h old) on startup & every 30 minutes
+        startPeriodicTempCleanup()
+
         // Start periodic GitHub Releases update checker if enabled
         if autoCheckUpdates {
             await updater.startPeriodicChecks { [weak self] in
@@ -281,6 +287,8 @@ public final class AppModel {
 
         ipcServer?.stop()
         ipcServer = nil
+        tempCleanupTask?.cancel()
+        tempCleanupTask = nil
 
         await updater.stopPeriodicChecks()
         await mirrorEngine.stopAll()
@@ -427,10 +435,9 @@ public final class AppModel {
     }
 
     private func activateWorkspace(chatID: Int64, isPremium: Bool) async {
-        var activeKey: SymmetricKey? = nil
-        if isE2EEEnabled, let key = try? keychain.loadMasterKey() {
-            activeKey = key
-        }
+        // Always load any stored Keychain master key even if `isE2EEEnabled` is currently OFF for new uploads,
+        // so previously encrypted files continue to decrypt seamlessly!
+        let activeKey = try? keychain.loadMasterKey()
 
         await manifestSync.setStorageChatID(chatID) { [weak self] in
             await MainActor.run {
@@ -633,7 +640,9 @@ public final class AppModel {
         } else {
             isE2EEEnabled = false
             try? database.setSetting(key: "e2ee_enabled", value: "0")
-            await transferEngine.updateEncryption(enabled: false, masterKey: nil)
+            // Retain stored master key in memory so previously encrypted files still open seamlessly!
+            let existingReadKey = try? keychain.loadMasterKey()
+            await transferEngine.updateEncryption(enabled: false, masterKey: existingReadKey)
             showBanner(L10n.tr("banner.e2eeDisabled"))
         }
     }
@@ -748,8 +757,13 @@ public final class AppModel {
                 return .fileReady(filePath: localURL.path)
             } catch {
                 if !(error is CancellationError) {
+                    let isMissingKey = (error as? KeychainVaultError) == .keyNotFound
+                        || (error as? CryptoEngineError) == .authenticationFailed
                     await MainActor.run {
                         self.showBanner(error.localizedDescription, isError: true)
+                        if isMissingKey {
+                            self.notifyMissingEncryptionKey(message: error.localizedDescription)
+                        }
                     }
                 }
                 throw error
@@ -1331,6 +1345,36 @@ public final class AppModel {
             showUpdateSheet = true
         }
         bringMainWindowToFront()
+    }
+
+    public func openEncryptionSettingsFromNotification() {
+        selectedSettingsTab = .security
+        bringMainWindowToFront()
+    }
+
+    private func notifyMissingEncryptionKey(message: String) {
+        let now = Date()
+        guard now.timeIntervalSince(lastE2EENotificationAt) > 20 else { return }
+        lastE2EENotificationAt = now
+        let content = UNMutableNotificationContent()
+        content.title = "Folded Cloud · \(L10n.tr("tab.security"))"
+        content.body = message
+        content.sound = .default
+        content.userInfo = ["action": "open_encryption"]
+        let req = UNNotificationRequest(identifier: "com.folded.cloud.e2ee.keyneeded", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req)
+    }
+
+    private func startPeriodicTempCleanup() {
+        tempCleanupTask?.cancel()
+        let cache = self.cacheManager
+        tempCleanupTask = Task.detached(priority: .background) {
+            try? await Task.sleep(for: .seconds(10))
+            while !Task.isCancelled {
+                _ = await cache.cleanupStaleTempFiles(olderThanSeconds: 3600)
+                try? await Task.sleep(for: .seconds(1800))
+            }
+        }
     }
 
     public func scheduleSavePerformanceSettings(cacheLimitChanged: Bool = false) {

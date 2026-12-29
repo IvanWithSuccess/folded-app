@@ -317,38 +317,46 @@ public actor MirrorEngine {
         let scanPlan = await Task.detached(priority: .utility) { () -> (totalCount: Int, pending: [PendingWorkItem], refreshedFingerprints: [String: LocalFingerprint]) in
             let localURLs = Self.collectRegularFiles(under: rootURL)
                 .filter { !Self.shouldIgnorePath($0.path, patterns: patterns) }
-            var localByRelPath: [String: URL] = [:]
-            localByRelPath.reserveCapacity(localURLs.count)
+            // Key by case-folded path (`lowercased()`) so macOS case-insensitive APFS never treats
+            // `Report.pdf` (local) and `report.pdf` (cloud) as two separate colliding paths!
+            var localByFoldedKey: [String: (relPath: String, url: URL)] = [:]
+            localByFoldedKey.reserveCapacity(localURLs.count)
             for url in localURLs {
                 let rel = Self.computeRelativeSubpath(of: url.path, root: rootPath)
-                localByRelPath[rel] = url
+                localByFoldedKey[rel.lowercased()] = (rel, url)
             }
 
-            var cloudByRelPath: [String: DatabaseManager.SubtreeFileEntry] = [:]
+            var cloudByFoldedKey: [String: DatabaseManager.SubtreeFileEntry] = [:]
             if let cloudEntries = try? db.listSubtreeFiles(inFolderID: rule.remoteFolderID) {
-                cloudByRelPath.reserveCapacity(cloudEntries.count)
+                cloudByFoldedKey.reserveCapacity(cloudEntries.count)
                 for entry in cloudEntries where !Self.shouldIgnorePath(entry.relPath, patterns: patterns) {
-                    cloudByRelPath[entry.relPath] = entry
+                    let k = entry.relPath.lowercased()
+                    if let prev = cloudByFoldedKey[k], prev.file.updatedAt > entry.file.updatedAt {
+                        continue
+                    }
+                    cloudByFoldedKey[k] = entry
                 }
             }
 
-            var savedStatesByRelPath: [String: MirrorFileStateRecord] = [:]
+            var savedStatesByFoldedKey: [String: MirrorFileStateRecord] = [:]
             if let states = try? db.listMirrorFileStates(ruleID: rule.id) {
-                savedStatesByRelPath.reserveCapacity(states.count)
+                savedStatesByFoldedKey.reserveCapacity(states.count)
                 for st in states {
-                    savedStatesByRelPath[st.relPath] = st
+                    savedStatesByFoldedKey[st.relPath.lowercased()] = st
                 }
             }
 
-            let allRelPaths = Set(localByRelPath.keys).union(cloudByRelPath.keys).sorted()
+            let allFoldedKeys = Set(localByFoldedKey.keys).union(cloudByFoldedKey.keys).sorted()
             var pending: [PendingWorkItem] = []
             var refreshedFPs: [String: LocalFingerprint] = [:]
 
-            for relPath in allRelPaths {
+            for foldedKey in allFoldedKeys {
                 if Task.isCancelled { break }
-                let localURL = localByRelPath[relPath]
-                let cloudEntry = cloudByRelPath[relPath]
-                let savedState = savedStatesByRelPath[relPath]
+                let localPair = localByFoldedKey[foldedKey]
+                let localURL = localPair?.url
+                let cloudEntry = cloudByFoldedKey[foldedKey]
+                let relPath = localPair?.relPath ?? cloudEntry?.relPath ?? foldedKey
+                let savedState = savedStatesByFoldedKey[foldedKey]
 
                 if let localURL, let cloudFile = cloudEntry?.file,
                    let fp = Self.readFingerprint(atPath: localURL.path) {
@@ -377,7 +385,7 @@ public actor MirrorEngine {
                     ))
                 }
             }
-            return (allRelPaths.count, pending, refreshedFPs)
+            return (allFoldedKeys.count, pending, refreshedFPs)
         }.value
 
         for (k, v) in scanPlan.refreshedFingerprints {

@@ -677,5 +677,120 @@ struct SyncAndIPCScenarioTests {
         let allIDs = Set((page1 + page2 + page3).map(\.id))
         #expect(allIDs.count == 100)
     }
+
+    @Test("Multi-Mac tombstones, canonical version identity, case-insensitive APFS lookup, and unencrypted chunk reuse")
+    func testTombstonesCanonicalVersionIdentityCaseLookupAndChunkReuse() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let chatID: Int64 = 6512633013
+        let mac1 = try DatabaseManager(url: dir.appendingPathComponent("mac1.sqlite"))
+        let mac2 = try DatabaseManager(url: dir.appendingPathComponent("mac2.sqlite"))
+
+        // 1. Canonical root ID & operations via root ID across v1 -> v2 -> v3
+        let folder = try mac1.saveFolder(FolderRecord(id: "fld-docs", name: "Документы", parentID: nil))
+        let v1 = try mac1.saveFile(
+            FileRecord(id: "root-doc", name: "Отчёт.pdf", size: 5000, chunkSize: 100_000, sha256: "sha-v1", folderID: folder.id, storageChatID: chatID),
+            chunks: [ChunkRecord(fileID: "root-doc", chunkID: "c1", chatID: chatID, messageID: 7001, tdFileID: "td1", partIndex: 0, plainSize: 5000, storedSize: 5000, sha256: "sha-v1")]
+        )
+        let v2 = try mac1.saveNewFileVersion(
+            existingFileID: v1.id,
+            newFile: FileRecord(id: "ver-2", name: "Отчёт.pdf", size: 8000, chunkSize: 100_000, sha256: "sha-v2", folderID: folder.id, storageChatID: chatID),
+            chunks: [ChunkRecord(fileID: "ver-2", chunkID: "c2", chatID: chatID, messageID: 7002, tdFileID: "td2", partIndex: 0, plainSize: 8000, storedSize: 8000, sha256: "sha-v2")]
+        )
+        #expect(v1.canonicalRootID == "root-doc")
+        #expect(v2.canonicalRootID == "root-doc")
+        // Resolving by canonical root ID returns active v2!
+        #expect(try mac1.fetchCurrentVersionFile(idOrRootID: "root-doc")?.id == "ver-2")
+
+        // Renaming via canonical root ID updates active v2 cleanly!
+        let renamed = try #require(try mac1.renameFile(id: "root-doc", newName: "Отчёт_финал.pdf"))
+        #expect(renamed.id == "ver-2")
+        #expect(renamed.name == "Отчёт_финал.pdf")
+
+        // 2. Case-insensitive APFS lookup (including Cyrillic Unicode!) finds active file regardless of casing
+        #expect(try mac1.findCurrentFile(name: "отчёт_ФИНАЛ.PDF", folderID: folder.id)?.id == "ver-2")
+
+        // 3. Unencrypted chunk-reuse lookup returns verified chunks for unencrypted files, and nil for encrypted
+        let reused = try mac1.findReusableUnencryptedChunks(sha256: "sha-v2", size: 8000, storageChatID: chatID)
+        #expect(reused?.count == 1)
+        #expect(reused?.first?.messageID == 7002)
+
+        let encFile = try mac1.saveFile(
+            FileRecord(id: "enc-1", name: "Secret.bin", size: 1234, chunkSize: 100_000, sha256: "sha-enc", folderID: folder.id, storageChatID: chatID, isEncrypted: true),
+            chunks: [ChunkRecord(fileID: "enc-1", chunkID: "ce", chatID: chatID, messageID: 7009, tdFileID: "tde", partIndex: 0, plainSize: 1234, storedSize: 1300, sha256: "csha-enc")]
+        )
+        #expect(try mac1.findReusableUnencryptedChunks(sha256: "sha-enc", size: 1234, storageChatID: chatID) == nil)
+
+        // 4. Sync Mac #1 -> Mac #2 via ManifestV2
+        let snap1 = try mac1.exportFullSnapshot(storageChatID: chatID)
+        let manifest1 = FoldedManifestV2(
+            storageChatID: chatID,
+            folders: snap1.folders,
+            files: snap1.files,
+            chunks: snap1.chunks,
+            notes: snap1.notes,
+            noteAttachments: snap1.attachments,
+            tombstones: try mac1.listTombstones(storageChatID: chatID)
+        )
+        let encoded1 = try ManifestCodec.encodeCompressed(manifest1)
+        let decoded1 = try ManifestCodec.decodeCompressed(encoded1)
+        try mac2.importManifestSnapshot(
+            folders: decoded1.folders,
+            files: decoded1.files,
+            chunks: decoded1.chunks,
+            notes: decoded1.notes,
+            attachments: decoded1.noteAttachments,
+            tombstones: decoded1.tombstones,
+            expectedStorageChatID: chatID
+        )
+        #expect(try mac2.fetchCurrentVersionFile(idOrRootID: "root-doc")?.id == "ver-2")
+        #expect(try mac2.fetchFile(id: encFile.id) != nil)
+
+        // 5. Mac #1 permanently deletes "root-doc" (all versions!) -> publishes manifest with tombstones
+        let anchorMac2 = try mac2.currentChangeSequence()
+        _ = try mac1.permanentlyDeleteFileWithVersions(id: "root-doc")
+        #expect(try mac1.fetchCurrentVersionFile(idOrRootID: "root-doc") == nil)
+
+        let snap2 = try mac1.exportFullSnapshot(storageChatID: chatID)
+        let manifest2 = FoldedManifestV2(
+            storageChatID: chatID,
+            folders: snap2.folders,
+            files: snap2.files,
+            chunks: snap2.chunks,
+            notes: snap2.notes,
+            noteAttachments: snap2.attachments,
+            tombstones: try mac1.listTombstones(storageChatID: chatID)
+        )
+        #expect(manifest2.tombstones.contains { $0.entityID == "root-doc" && $0.entityType == "file" })
+
+        // Mac #2 imports manifest2 -> permanently purges "root-doc" & "ver-2" AND emits FileProvider deletion!
+        let changedOnMac2 = try mac2.importManifestSnapshot(
+            folders: manifest2.folders,
+            files: manifest2.files,
+            chunks: manifest2.chunks,
+            notes: manifest2.notes,
+            attachments: manifest2.noteAttachments,
+            tombstones: manifest2.tombstones,
+            expectedStorageChatID: chatID
+        )
+        #expect(changedOnMac2 > 0)
+        #expect(try mac2.fetchCurrentVersionFile(idOrRootID: "root-doc") == nil)
+        let deltaMac2 = try mac2.fetchChanges(since: anchorMac2)
+        #expect(deltaMac2.permanentlyDeletedFileIDs.contains("root-doc") || deltaMac2.permanentlyDeletedFileIDs.contains("ver-2"))
+
+        // 6. Stale old manifest1 arriving later MUST NOT resurrect the tombstoned file on Mac #1 or Mac #2!
+        let zombieImport = try mac2.importManifestSnapshot(
+            folders: manifest1.folders,
+            files: manifest1.files,
+            chunks: manifest1.chunks,
+            notes: manifest1.notes,
+            attachments: manifest1.noteAttachments,
+            tombstones: [],
+            expectedStorageChatID: chatID
+        )
+        #expect(zombieImport == 0)
+        #expect(try mac2.fetchCurrentVersionFile(idOrRootID: "root-doc") == nil)
+    }
 }
 

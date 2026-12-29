@@ -71,7 +71,9 @@ final class FileProviderItem: NSObject, NSFileProviderItem, @unchecked Sendable 
     }
 
     init(file: FileRecord) {
-        self.itemIdentifier = FPItemID.file(file.id)
+        // Always expose the canonical version-family root ID (`versionOf ?? id`) so editing/versioning
+        // a file in Finder or via a Mirror keeps the EXACT same NSFileProviderItemIdentifier.
+        self.itemIdentifier = FPItemID.file(file.canonicalRootID)
         if file.deletedAt != nil {
             self.parentItemIdentifier = .trashContainer
         } else if let folderID = file.folderID {

@@ -158,6 +158,10 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate, UNUserNotific
             await MainActor.run {
                 self.model?.openUpdateFromNotification()
             }
+        } else if action == "open_encryption" {
+            await MainActor.run {
+                self.model?.openEncryptionSettingsFromNotification()
+            }
         }
     }
 }

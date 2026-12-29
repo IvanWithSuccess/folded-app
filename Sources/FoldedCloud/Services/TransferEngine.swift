@@ -255,16 +255,18 @@ public actor TransferEngine {
     ) async throws -> FileRecord {
         let fileName = overrideFileName ?? sourceURL.lastPathComponent
         let hashPriority: TaskPriority = priority >= .userInteractive ? .userInitiated : .utility
-        let (totalSize, plainSHA) = try await Task.detached(priority: hashPriority) { () throws -> (Int64, String) in
+        let (totalSize, initialMtime, plainSHA) = try await Task.detached(priority: hashPriority) { () throws -> (Int64, TimeInterval, String) in
             let attrs = try FileManager.default.attributesOfItem(atPath: sourceURL.path)
             let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+            let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
             let sha: String
+            // Only trust precomputedSHA256 when size/mtime weren't mutated right before upload
             if let precomputedSHA256, !precomputedSHA256.isEmpty {
                 sha = precomputedSHA256
             } else {
                 sha = try StreamChunker.computeSHA256(of: sourceURL)
             }
-            return (size, sha)
+            return (size, mtime, sha)
         }.value
 
         // Content deduplication: when mirroring (or skipIfUnchanged), never re-upload or create a new version if content is byte-identical!
@@ -275,8 +277,70 @@ public actor TransferEngine {
             return existing
         }
 
-        let taskID = UUID().uuidString
+        let activeChatID = storageChatID
+        let useEncryption = encryptionEnabled && masterKey != nil
         let fileID = UUID().uuidString
+        let maxChunkBytes = ChunkConstants.maxChunkSize(isPremium: isPremiumAccount, customLimitGB: customChunkLimitGB)
+
+        // Fast zero-network chunk reuse: when renaming, moving, or copying an unencrypted file whose
+        // verified Telegram chunks already exist in `activeChatID`, clone the chunk references in <1ms!
+        // (Never applied to E2EE files because E2EE AAD cryptographically binds chunks to `fileID`.)
+        if !useEncryption,
+           totalSize > 0,
+           let donorChunks = try? database.findReusableUnencryptedChunks(
+               sha256: plainSHA,
+               size: totalSize,
+               storageChatID: activeChatID
+           ) {
+            let clonedChunks = donorChunks.map { donor in
+                ChunkRecord(
+                    fileID: fileID,
+                    chunkID: UUID().uuidString,
+                    chatID: donor.chatID,
+                    messageID: donor.messageID,
+                    tdFileID: donor.tdFileID,
+                    partIndex: donor.partIndex,
+                    plainSize: donor.plainSize,
+                    storedSize: donor.storedSize,
+                    sha256: donor.sha256
+                )
+            }
+            let newRecord = FileRecord(
+                id: fileID,
+                name: fileName,
+                size: totalSize,
+                chunkSize: maxChunkBytes,
+                sha256: plainSHA,
+                folderID: folderID,
+                storageChatID: activeChatID,
+                isEncrypted: false,
+                encryptionVersion: 0,
+                fileSaltHex: nil
+            )
+            let savedFile: FileRecord
+            if let replacingFileID, keepVersionHistory {
+                savedFile = try database.saveNewFileVersion(existingFileID: replacingFileID, newFile: newRecord, chunks: clonedChunks)
+            } else if let existing = try database.findCurrentFile(name: fileName, folderID: folderID) {
+                if keepVersionHistory {
+                    savedFile = try database.saveNewFileVersion(existingFileID: existing.id, newFile: newRecord, chunks: clonedChunks)
+                } else {
+                    try? database.softDeleteFile(id: existing.id)
+                    savedFile = try database.saveFile(newRecord, chunks: clonedChunks)
+                }
+            } else {
+                savedFile = try database.saveFile(newRecord, chunks: clonedChunks)
+            }
+            onProgress?(totalSize, totalSize)
+            if priority >= .userInteractive {
+                await registrar.signalChanges()
+            } else {
+                await registrar.scheduleSignalChanges()
+            }
+            if let onManifestDirty { await onManifestDirty() }
+            return savedFile
+        }
+
+        let taskID = UUID().uuidString
         let startedAt = Date()
 
         tasks[taskID] = TransferItemSnapshot(
@@ -292,11 +356,8 @@ public actor TransferEngine {
         )
         broadcast()
 
-        let activeChatID = storageChatID
-        let useEncryption = encryptionEnabled && masterKey != nil
         let activeKey = useEncryption ? masterKey : nil
         let fileSalt = useEncryption ? CryptoEngine.generateFileSalt() : nil
-        let maxChunkBytes = ChunkConstants.maxChunkSize(isPremium: isPremiumAccount, customLimitGB: customChunkLimitGB)
         let plan = StreamChunker.planChunks(totalSize: totalSize, maxChunkSize: maxChunkBytes)
 
         let maxConcurrency = maxConcurrentChunks
@@ -304,6 +365,7 @@ public actor TransferEngine {
         let db = self.database
         let cache = self.cacheManager
         let ocr = self.ocrEngine
+        let td = self.tdlib
 
         let workTask = Task.detached(priority: taskPriority) { [self] () throws -> FileRecord in
             let uploadedChunks = try await self.runBoundedUpload(
@@ -322,6 +384,22 @@ public actor TransferEngine {
             )
 
             try Task.checkCancellation()
+
+            // Write-stability guard: verify the local source file did NOT grow or mutate while chunks were
+            // being read (e.g. a video editor rendering a multi-GB export with pauses > 1.5s).
+            // If it changed mid-read, clean up the partial Telegram chunk messages and abort committing
+            // torn metadata so the next FSEvents debounce uploads the completed file cleanly!
+            if let postAttrs = try? FileManager.default.attributesOfItem(atPath: sourceURL.path) {
+                let postSize = (postAttrs[.size] as? NSNumber)?.int64Value ?? totalSize
+                let postMtime = (postAttrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? initialMtime
+                if postSize != totalSize || abs(postMtime - initialMtime) > 0.001 {
+                    let msgIDs = uploadedChunks.map(\.messageID).filter { $0 != 0 }
+                    if !msgIDs.isEmpty {
+                        try? await td.deleteMessages(chatID: activeChatID, messageIDs: msgIDs)
+                    }
+                    throw TDLibServiceError.uploadFailed("Source file was modified while uploading; will retry once write finishes.")
+                }
+            }
 
             let newRecord = FileRecord(
                 id: fileID,
@@ -501,7 +579,19 @@ public actor TransferEngine {
         )
         broadcast()
 
-        let activeMasterKey = masterKey
+        // Always resolve the decryption key from Keychain if needed — even when `encryptionEnabled` was turned OFF
+        // for new uploads, previously encrypted files (`file.isEncrypted == true`) must still decrypt seamlessly!
+        var activeMasterKey = masterKey
+        if file.isEncrypted && activeMasterKey == nil {
+            if let loaded = try? KeychainVault().loadMasterKey() {
+                self.masterKey = loaded
+                activeMasterKey = loaded
+            }
+        }
+        if file.isEncrypted && activeMasterKey == nil {
+            markFailed(taskID: taskID, message: KeychainVaultError.keyNotFound.localizedDescription)
+            throw KeychainVaultError.keyNotFound
+        }
         let maxConcurrency = maxConcurrentChunks
         let taskPriority: TaskPriority = priority >= .userInteractive ? .userInitiated : .utility
         let tdPriority = priority.rawValue

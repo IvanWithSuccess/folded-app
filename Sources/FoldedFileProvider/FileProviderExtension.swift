@@ -81,7 +81,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 completionHandler(nil, NSFileProviderError(.noSuchItem))
             }
         case .file(let id):
-            if let file = try? database?.fetchFile(id: id) {
+            if let file = try? database?.fetchCurrentVersionFile(idOrRootID: id) {
                 progress.completedUnitCount = 1
                 completionHandler(FileProviderItem(file: file), nil)
             } else {
@@ -118,12 +118,13 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
     ) -> Progress {
         let progress = Progress(totalUnitCount: 100)
 
-        guard case .file(let fileID) = FPItemID.parse(itemIdentifier),
+        guard case .file(let requestedID) = FPItemID.parse(itemIdentifier),
               let database,
-              let file = try? database.fetchFile(id: fileID) else {
+              let file = try? database.fetchCurrentVersionFile(idOrRootID: requestedID) else {
             completionHandler(nil, nil, NSFileProviderError(.noSuchItem))
             return progress
         }
+        let fileID = file.id
 
         let fpItem = FileProviderItem(file: file)
         progress.totalUnitCount = max(1, file.size)
@@ -342,7 +343,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                     completionHandler(nil, [], false, NSFileProviderError(.noSuchItem))
                 }
             case .file(let id):
-                if let file = try? database?.fetchFile(id: id) {
+                if let file = try? database?.fetchCurrentVersionFile(idOrRootID: id) {
                     completionHandler(FileProviderItem(file: file), [], false, nil)
                 } else {
                     completionHandler(nil, [], false, NSFileProviderError(.noSuchItem))
@@ -389,12 +390,13 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 if hasContentsChange, !isFolder, let stagedURL {
                     let parentID: String?
                     if case .folder(let pid) = parentParsed { parentID = pid } else { parentID = nil }
+                    let currentTargetID = (try? database?.fetchCurrentVersionFile(idOrRootID: rawID)?.id) ?? rawID
                     let reply = try await client.send(
                         .uploadFile(
                             sourcePath: stagedURL.path,
                             parentFolderID: parentID,
                             fileName: filename,
-                            replacingFileID: rawID
+                            replacingFileID: currentTargetID
                         )
                     ) { completed, total in
                         progressBox.value.totalUnitCount = max(1, total)
@@ -414,7 +416,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                         if case .folder(let pid) = parentParsed { newParent = pid } else { newParent = nil }
                         if let isCurrentlyTrashed = (isFolder
                             ? (try? database?.fetchFolder(id: rawID)?.deletedAt != nil)
-                            : (try? database?.fetchFile(id: rawID)?.deletedAt != nil)), isCurrentlyTrashed {
+                            : (try? database?.fetchCurrentVersionFile(idOrRootID: rawID)?.deletedAt != nil)), isCurrentlyTrashed {
                             _ = try await client.send(.restoreItem(itemID: rawID, isFolder: isFolder))
                         }
                         _ = try await client.send(.moveItem(itemID: rawID, isFolder: isFolder, newParentID: newParent))
@@ -428,7 +430,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 progressBox.value.completedUnitCount = progressBox.value.totalUnitCount
                 if isFolder, let updated = try? database?.fetchFolder(id: rawID) {
                     completionBox.value(FileProviderItem(folder: updated), [], false, nil)
-                } else if !isFolder, let updated = try? database?.fetchFile(id: rawID) {
+                } else if !isFolder, let updated = try? database?.fetchCurrentVersionFile(idOrRootID: rawID) {
                     completionBox.value(FileProviderItem(file: updated), [], false, nil)
                 } else {
                     completionBox.value(nil, [], false, NSFileProviderError(.noSuchItem))
@@ -508,14 +510,17 @@ extension FileProviderExtension: NSFileProviderThumbnailing {
         let task = Task(priority: .utility) {
             for identifier in itemIdentifiers {
                 if Task.isCancelled { break }
-                guard case .file(let fileID) = FPItemID.parse(identifier) else {
+                guard case .file(let requestedID) = FPItemID.parse(identifier) else {
                     perItemBox.value(identifier, nil, nil)
                     progressBox.value.completedUnitCount += 1
                     continue
                 }
+                let activeFile = try? database?.fetchCurrentVersionFile(idOrRootID: requestedID)
+                let fileID = activeFile?.id ?? requestedID
 
                 // 1. Instant hit if thumbnail already cached in shared App Group
-                let localThumbURL = thumbDir.appendingPathComponent("\(fileID).jpg", isDirectory: false)
+                let safeID = SafePathValidator.safeIdentifierComponent(fileID)
+                let localThumbURL = thumbDir.appendingPathComponent("\(safeID).jpg", isDirectory: false)
                 if let data = try? Data(contentsOf: localThumbURL), !data.isEmpty {
                     perItemBox.value(identifier, data, nil)
                     progressBox.value.completedUnitCount += 1
@@ -526,10 +531,10 @@ extension FileProviderExtension: NSFileProviderThumbnailing {
                 var delivered: Data? = nil
                 if let client,
                    client.isHostRunning,
-                   let file = try? database?.fetchFile(id: fileID),
+                   let file = activeFile,
                    !file.isEncrypted,
                    (file.isImage || file.isVideo || file.isPDF || file.resolvedUTType.conforms(to: .audio)) {
-                    if let reply = try? await client.send(.fetchThumbnail(fileID: fileID)),
+                    if let reply = try? await client.send(.fetchThumbnail(fileID: file.id)),
                        case .thumbnailReady(let path) = reply,
                        let path,
                        let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
@@ -710,11 +715,19 @@ final class FileProviderEnumerator: NSObject, NSFileProviderEnumerator, @uncheck
             }
         }
 
+        for folderID in batch.permanentlyDeletedFolderIDs {
+            deleted.append(FPItemID.folder(folderID))
+        }
+        for fileID in batch.permanentlyDeletedFileIDs {
+            deleted.append(FPItemID.file(fileID))
+        }
+
         if !updated.isEmpty {
             observer.didUpdate(updated)
         }
         if !deleted.isEmpty {
-            observer.didDeleteItems(withIdentifiers: deleted)
+            let uniqueDeleted = Array(Set(deleted))
+            observer.didDeleteItems(withIdentifiers: uniqueDeleted)
         }
 
         let nextAnchor = NSFileProviderSyncAnchor(Data("\(batch.latestSeq)".utf8))

@@ -112,5 +112,32 @@ public actor CacheManager {
             }
         }
     }
+
+    /// Sweeps stale `fp-*`, `upload-*`, `modify-*`, `stream-*`, and chunk temporary files in `tmp/`
+    /// older than `olderThanSeconds` (default 1 hour) so Finder previews/streams never leak gigabytes of SSD space,
+    /// while leaving active in-flight transfer files completely untouched.
+    @discardableResult
+    public func cleanupStaleTempFiles(olderThanSeconds: TimeInterval = 3600) -> Int {
+        let fm = FileManager.default
+        let cutoff = Date().addingTimeInterval(-max(60, olderThanSeconds))
+        guard let children = try? fm.contentsOfDirectory(
+            at: paths.tempDirectory,
+            includingPropertiesForKeys: [.contentModificationDateKey, .creationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return 0
+        }
+        var removedCount = 0
+        for item in children {
+            let vals = try? item.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey])
+            let lastTouched = vals?.contentModificationDate ?? vals?.creationDate ?? .distantPast
+            if lastTouched < cutoff {
+                if (try? fm.removeItem(at: item)) != nil {
+                    removedCount += 1
+                }
+            }
+        }
+        return removedCount
+    }
 }
 

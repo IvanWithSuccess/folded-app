@@ -16,6 +16,11 @@ public struct FoldedManifestV2: Codable, Sendable, Equatable {
     public let chunks: [ChunkRecord]
     public let notes: [NoteRecord]
     public let noteAttachments: [NoteAttachmentRecord]
+    public let tombstones: [FoldedDeletionTombstone]
+
+    public enum CodingKeys: String, CodingKey {
+        case version, updatedAt, storageChatID, folders, files, chunks, notes, noteAttachments, tombstones
+    }
 
     public init(
         version: Int = currentVersion,
@@ -25,7 +30,8 @@ public struct FoldedManifestV2: Codable, Sendable, Equatable {
         files: [FileRecord],
         chunks: [ChunkRecord],
         notes: [NoteRecord],
-        noteAttachments: [NoteAttachmentRecord]
+        noteAttachments: [NoteAttachmentRecord],
+        tombstones: [FoldedDeletionTombstone] = []
     ) {
         self.version = version
         self.updatedAt = updatedAt
@@ -35,6 +41,20 @@ public struct FoldedManifestV2: Codable, Sendable, Equatable {
         self.chunks = chunks
         self.notes = notes
         self.noteAttachments = noteAttachments
+        self.tombstones = tombstones
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.version = try c.decode(Int.self, forKey: .version)
+        self.updatedAt = try c.decode(Int64.self, forKey: .updatedAt)
+        self.storageChatID = try c.decode(Int64.self, forKey: .storageChatID)
+        self.folders = try c.decode([FolderRecord].self, forKey: .folders)
+        self.files = try c.decode([FileRecord].self, forKey: .files)
+        self.chunks = try c.decode([ChunkRecord].self, forKey: .chunks)
+        self.notes = try c.decode([NoteRecord].self, forKey: .notes)
+        self.noteAttachments = try c.decode([NoteAttachmentRecord].self, forKey: .noteAttachments)
+        self.tombstones = try c.decodeIfPresent([FoldedDeletionTombstone].self, forKey: .tombstones) ?? []
     }
 }
 

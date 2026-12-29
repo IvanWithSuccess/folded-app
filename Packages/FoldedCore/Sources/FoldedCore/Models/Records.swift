@@ -191,6 +191,12 @@ public struct FileRecord: Codable, FetchableRecord, PersistableRecord, Sendable,
         resolvedUTType.conforms(to: .image)
     }
 
+    /// Canonical version-family identifier (`versionOf ?? id`) so every version (`v1`, `v2`, `v3`)
+    /// shares a single stable `NSFileProviderItemIdentifier` in macOS Finder.
+    public var canonicalRootID: String {
+        versionOf ?? id
+    }
+
     public var isPDF: Bool {
         resolvedUTType.conforms(to: .pdf)
     }
@@ -560,6 +566,49 @@ public struct StorageStats: Sendable, Equatable {
         self.totalCloudBytes = totalCloudBytes
         self.cachedFiles = cachedFiles
         self.cachedBytes = cachedBytes
+    }
+}
+
+/// Tombstone recorded when a file or folder is permanently deleted (Trash emptied),
+/// preventing resurrected "zombie" entries across multiple Macs sharing the same Storage Hub.
+public struct FoldedDeletionTombstone: Codable, FetchableRecord, PersistableRecord, Sendable, Equatable, Hashable {
+    public static let databaseTableName = "deletion_tombstones"
+
+    public var entityID: String
+    public var entityType: String // "file" or "folder"
+    public var storageChatID: Int64
+    public var deletedAt: Int64
+    public var changeSeq: Int64
+
+    public enum CodingKeys: String, CodingKey {
+        case entityID = "entity_id"
+        case entityType = "entity_type"
+        case storageChatID = "storage_chat_id"
+        case deletedAt = "deleted_at"
+        case changeSeq = "change_seq"
+    }
+
+    public init(
+        entityID: String,
+        entityType: String,
+        storageChatID: Int64 = 0,
+        deletedAt: Int64 = Int64(Date().timeIntervalSince1970),
+        changeSeq: Int64 = 0
+    ) {
+        self.entityID = entityID
+        self.entityType = entityType
+        self.storageChatID = storageChatID
+        self.deletedAt = deletedAt
+        self.changeSeq = changeSeq
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.entityID = try c.decode(String.self, forKey: .entityID)
+        self.entityType = try c.decode(String.self, forKey: .entityType)
+        self.storageChatID = try c.decodeIfPresent(Int64.self, forKey: .storageChatID) ?? 0
+        self.deletedAt = try c.decode(Int64.self, forKey: .deletedAt)
+        self.changeSeq = try c.decodeIfPresent(Int64.self, forKey: .changeSeq) ?? 0
     }
 }
 

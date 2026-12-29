@@ -568,5 +568,73 @@ struct AppServicesScenarioTests {
         try manager.disable()
         #expect(FileManager.default.fileExists(atPath: manager.launchAgentURL.path) == false)
     }
+
+    @Test("FileProviderItem & CacheManager: stable canonicalRootID across file versions, stale tmp cleanup, and APFS case-folded mirror sync")
+    func testCanonicalFileProviderIdentityTempCleanupAndAPFSCaseMirror() async throws {
+        let (paths, db, dir) = try makeSandbox()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. FileProviderItem MUST keep exact same itemIdentifier ("file:<root>") across v1 -> v2 -> v3!
+        let v1 = try db.saveFile(
+            FileRecord(id: "fp-root-1", name: "Notes.txt", size: 10, chunkSize: 1000, sha256: "s1", storageChatID: 1),
+            chunks: []
+        )
+        let v2 = try db.saveNewFileVersion(
+            existingFileID: v1.id,
+            newFile: FileRecord(id: "fp-ver-2", name: "Notes.txt", size: 25, chunkSize: 1000, sha256: "s2", storageChatID: 1),
+            chunks: []
+        )
+        let fpItemV1 = FileProviderItem(file: v1)
+        let fpItemV2 = FileProviderItem(file: v2)
+        #expect(fpItemV1.itemIdentifier == fpItemV2.itemIdentifier)
+        #expect(fpItemV2.itemIdentifier.rawValue == "file:fp-root-1")
+        #expect(fpItemV1.itemVersion.contentVersion != fpItemV2.itemVersion.contentVersion)
+
+        // 2. CacheManager.cleanupStaleTempFiles deletes >1h old fp-* temp files while keeping fresh active files
+        let cache = CacheManager(database: db, paths: paths)
+        let oldTemp = paths.tempDirectory.appendingPathComponent("fp-old-video.mp4")
+        let freshTemp = paths.tempDirectory.appendingPathComponent("fp-active-video.mp4")
+        try Data("old".utf8).write(to: oldTemp)
+        try Data("fresh".utf8).write(to: freshTemp)
+        let twoHoursAgo = Date().addingTimeInterval(-7200)
+        try FileManager.default.setAttributes([.modificationDate: twoHoursAgo], ofItemAtPath: oldTemp.path)
+
+        let swept = await cache.cleanupStaleTempFiles(olderThanSeconds: 3600)
+        #expect(swept == 1)
+        #expect(FileManager.default.fileExists(atPath: oldTemp.path) == false)
+        #expect(FileManager.default.fileExists(atPath: freshTemp.path) == true)
+
+        // 3. MirrorEngine deduplicates case-colliding cloud files ("Readme.md" vs "README.md") cleanly on APFS
+        let mirrorLocal = dir.appendingPathComponent("CaseMirror", isDirectory: true)
+        try FileManager.default.createDirectory(at: mirrorLocal, withIntermediateDirectories: true)
+        let cloudFolder = try db.saveFolder(FolderRecord(name: "CaseCloud"))
+        _ = try db.saveFile(
+            FileRecord(id: "case-old", name: "Readme.md", size: 3, chunkSize: 100, sha256: "h1", folderID: cloudFolder.id, storageChatID: 1, createdAt: 100, updatedAt: 100),
+            chunks: []
+        )
+        let newerCloud = try db.saveFile(
+            FileRecord(id: "case-new", name: "README.md", size: 5, chunkSize: 100, sha256: "h2", folderID: cloudFolder.id, storageChatID: 1, createdAt: 200, updatedAt: 200),
+            chunks: []
+        )
+
+        let dlLock = NSLock()
+        nonisolated(unsafe) var downloadedIDs: [String] = []
+        let engine = MirrorEngine(
+            database: db,
+            syncFileHandler: { _, _, _ in nil },
+            downloadFileHandler: { file, destURL in
+                dlLock.withLock { downloadedIDs.append(file.id) }
+                try? Data("NEW!!".utf8).write(to: destURL)
+                return true
+            }
+        )
+        let rule = MirrorRuleRecord(localPath: mirrorLocal.path, remoteFolderID: cloudFolder.id, syncMode: .twoWay, keepHistory: true, enabled: true)
+        try db.saveMirrorRule(rule)
+        await engine.reconcileRule(rule)
+        await engine.stopAll()
+
+        // Only the single newer entry was downloaded (no APFS overwrite ping-pong!)
+        #expect(dlLock.withLock { downloadedIDs } == [newerCloud.id])
+    }
 }
 

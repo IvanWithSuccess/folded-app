@@ -4,7 +4,7 @@ import Foundation
 import LocalAuthentication
 import Security
 
-public enum KeychainVaultError: Error, LocalizedError, Sendable {
+public enum KeychainVaultError: Error, LocalizedError, Sendable, Equatable {
     case saveFailed(OSStatus)
     case loadFailed(OSStatus)
     case keyNotFound

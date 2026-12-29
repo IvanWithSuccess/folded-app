@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-public enum CryptoEngineError: Error, LocalizedError, Sendable {
+public enum CryptoEngineError: Error, LocalizedError, Sendable, Equatable {
     case invalidMagic
     case unsupportedVersion(UInt32)
     case truncatedHeader

@@ -3,6 +3,17 @@
 All notable changes to **Folded Cloud (macOS · Swift)** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versioning adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.0.8] — 2026-12-30
+
+### Fixed
+- **Stable FileProvider `itemIdentifier` Across File Versions (`canonicalRootID`):** `FileProviderItem` and `FileProviderExtension` now expose and resolve the immutable version-family root ID (`versionOf ?? id`) across `v1 → v2 → v3` edits and version restores — preserving identity during Finder `modifyItem` saves (`⌘S`) and preventing phantom duplicate items in `fileproviderd`.
+- **Multi-Mac Permanent Deletion Tombstones (`v7_deletion_tombstones`):** Emptying Trash on one Mac now records compact 90-day `FoldedDeletionTombstone` entries inside `FoldedManifestV2` (100% backward-compatible with earlier `v2` manifests), purges deleted files/folders on peer Macs, emits `NSFileProviderChangeObserver.didDeleteItems`, and prevents stale manifests from resurrecting "zombie" entries whose Telegram chunks were deleted.
+- **Pull-Merge Before Manifest Push:** `ManifestSyncService.pushManifestNow()` checks for and merges any newer remote `#folded_manifest_v2` snapshot before exporting and publishing, eliminating multi-Mac race overwrites during concurrent uploads or wake-from-sleep.
+- **E2EE Read-Key Retention & Missing-Key Notification:** Disabling E2EE for new uploads now retains the stored Keychain master key for decrypting previously encrypted files, and attempting to open an encrypted file on a second Mac without an imported Recovery Key triggers a clickable macOS notification opening the **Encryption** settings tab.
+- **Automatic Stale `tmp/` Sweep:** Added `CacheManager.cleanupStaleTempFiles` (running on startup and every 30 minutes) to remove temporary `fp-*` / staging files older than 1 hour without disturbing active transfers.
+- **Zero-Upload Chunk Reuse & In-Flight Write-Stability Guard:** Renaming, moving, or duplicating unencrypted files in mirrors/Finder reuses verified Telegram chunks in `<1ms` without re-uploading bytes, and `TransferEngine.uploadFile` verifies `(size, mtime)` stability after chunking so half-rendered files modified mid-read are never committed.
+- **Unicode Case-Insensitive APFS Resolution:** `DatabaseManager.findCurrentFile` and `MirrorEngine.reconcileRule` now handle case-insensitive Unicode/Cyrillic filenames cleanly, preventing overwrite ping-pong on default macOS APFS volumes.
+
 ## [2.0.7] — 2026-12-28
 
 ### Fixed
