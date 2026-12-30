@@ -357,6 +357,8 @@
 "settings.streamsSub" = "同时传输的文件分块数";
 "settings.streamsTitle" = "并发传输流";
 "settings.syncBtn" = "同步";
+"settings.profileBadgePremium" = "Premium · %@";
+"settings.profileBadgeStandard" = "标准版 · %@";
 "settings.tierStandard" = "标准版 · 1.9 GB";
 "settings.updateAndRelaunch" = "更新并重启";
 "settings.updateBannerDesc" = "当前版本：%@。已通过 GitHub Releases SHA-256 校验。";
@@ -376,6 +378,7 @@
 "settings.virtualDriveFooter" = "Folded Cloud 如同 iCloud 云盘一样原生集成在访达中。关闭此窗口后，代理程序将在菜单栏静默运行。";
 "settings.virtualDriveSection" = "访达虚拟云盘";
 "settings.whatsNew" = "更新内容";
+"startup.preparingDriveSubtitle" = "正在 Finder 中准备虚拟云盘…";
 "tab.general" = "通用";
 "tab.mirrors" = "镜像";
 "tab.security" = "加密";

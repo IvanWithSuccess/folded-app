@@ -48,8 +48,8 @@ struct MenuBarContentView: View {
             // Live status / Active transfers in a stable fixed-height slot so macOS MenuBarExtra
             // never oscillates or gets stuck oversized with white top/bottom dead zones during fast mirror syncs.
             statusSection
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: statusSectionHeight, alignment: .topLeading)
+                .frame(maxWidth: .infinity)
+                .frame(height: statusSectionHeight, alignment: .center)
                 .clipped()
 
             // Update banner in Menu Bar whenever a new GitHub Release is available
@@ -159,7 +159,7 @@ struct MenuBarContentView: View {
             return 104
         }
         // Strictly constant height whether 0, 1, or 10 transfers are active -> zero popover jumping!
-        return 76
+        return 72
     }
 
     @ViewBuilder
@@ -169,8 +169,8 @@ struct MenuBarContentView: View {
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 .padding(.horizontal, 6)
-                .padding(.vertical, 2)
         } else if model.storageHubHealth.hasSecurityWarning || model.storageHubHealth.isInaccessible {
             VStack(alignment: .leading, spacing: 6) {
                 Label(
@@ -199,6 +199,7 @@ struct MenuBarContentView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .padding(.horizontal, 6)
         } else if model.fileProviderStatus != .enabled {
             VStack(alignment: .leading, spacing: 6) {
@@ -234,6 +235,7 @@ struct MenuBarContentView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .padding(.horizontal, 6)
         } else if !model.activeTransfers.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
@@ -281,24 +283,25 @@ struct MenuBarContentView: View {
                         }
                     }
                 }
-                .frame(maxHeight: 54)
+                .frame(maxHeight: 50)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(.horizontal, 6)
         } else {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 7) {
+            VStack(spacing: 5) {
+                HStack(spacing: 6) {
                     if model.isSyncingManifest {
                         ProgressView()
                             .controlSize(.mini)
                         Text(L10n.tr("menubar.syncing"))
-                            .font(.system(size: 12.5))
+                            .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(.secondary)
                     } else {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundStyle(.green)
                             .font(.system(size: 13))
                         Text(L10n.tr("menubar.allSynced"))
-                            .font(.system(size: 12.5))
+                            .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(.primary)
                     }
                 }
@@ -308,11 +311,11 @@ struct MenuBarContentView: View {
                 Text(L10n.tr("menubar.statsLine", L10n.filesCount(model.storageStats.totalFiles), cloudSize, cacheSize))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
                     .lineLimit(2)
-                    .padding(.leading, 20)
             }
-            .padding(.horizontal, 6)
-            .padding(.top, 10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            .padding(.horizontal, 8)
         }
     }
 

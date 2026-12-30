@@ -357,6 +357,8 @@
 "settings.streamsSub" = "Fragmentos transferidos en paralelo";
 "settings.streamsTitle" = "Flujos simultáneos";
 "settings.syncBtn" = "Sincronizar";
+"settings.profileBadgePremium" = "Premium · %@";
+"settings.profileBadgeStandard" = "Estándar · %@";
 "settings.tierStandard" = "Estándar · 1,9 GB";
 "settings.updateAndRelaunch" = "Actualizar y reiniciar";
 "settings.updateBannerDesc" = "Versión actual: %@. Verificada con SHA-256 desde GitHub Releases.";
@@ -376,6 +378,7 @@
 "settings.virtualDriveFooter" = "Folded Cloud funciona como una unidad nativa en Finder (como iCloud Drive). Al cerrar esta ventana, el agente sigue en la barra de menús.";
 "settings.virtualDriveSection" = "Unidad virtual en Finder";
 "settings.whatsNew" = "Novedades";
+"startup.preparingDriveSubtitle" = "Preparando tu disco virtual en Finder…";
 "tab.general" = "General";
 "tab.mirrors" = "Espejos";
 "tab.security" = "Cifrado";

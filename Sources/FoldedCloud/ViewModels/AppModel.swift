@@ -58,6 +58,7 @@ public final class AppModel {
     public var authState: TelegramAuthState = .idle
     public var userProfile: TelegramUserProfile?
     public var storageChatID: Int64 = 0
+    public var hasSavedSession: Bool = false
     public var needsOnboarding: Bool = false
     public var isPreparingWorkspace: Bool = false
     public var isLoadingChannels: Bool = false
@@ -363,9 +364,11 @@ public final class AppModel {
         if let savedChatStr = try? database.getSyncState(key: "storage_chat_id"),
            let chatID = Int64(savedChatStr), chatID != 0 {
             self.storageChatID = chatID
+            self.hasSavedSession = true
             self.needsOnboarding = false
             await activateWorkspace(chatID: chatID, isPremium: profile.isPremium)
         } else {
+            self.hasSavedSession = false
             self.availableChannels = (try? await tdlib.listUserChannels()) ?? []
             self.needsOnboarding = true
         }
@@ -416,6 +419,7 @@ public final class AppModel {
             }
 
             self.storageChatID = chosenChatID
+            self.hasSavedSession = (chosenChatID != 0)
             await activateWorkspace(chatID: chosenChatID, isPremium: userProfile?.isPremium ?? false)
             return true
         } catch {
@@ -599,6 +603,7 @@ public final class AppModel {
 
         userProfile = nil
         storageChatID = 0
+        hasSavedSession = false
         storageHubHealth = .unknown
         needsOnboarding = false
         fileProviderStatus = .notRegistered
@@ -1219,6 +1224,11 @@ public final class AppModel {
         if let v = try? database.getSetting(key: "auto_install_updates") {
             autoInstallUpdates = (v == "1")
         }
+        if let savedChatStr = try? database.getSyncState(key: "storage_chat_id"),
+           let cid = Int64(savedChatStr), cid != 0 {
+            hasSavedSession = true
+        }
+        reloadStats()
     }
 
     // MARK: - GitHub Releases Auto-Updater

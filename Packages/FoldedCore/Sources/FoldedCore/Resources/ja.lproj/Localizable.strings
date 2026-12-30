@@ -357,6 +357,8 @@
 "settings.streamsSub" = "並列転送するチャンク数";
 "settings.streamsTitle" = "同時転送ストリーム";
 "settings.syncBtn" = "同期";
+"settings.profileBadgePremium" = "Premium · %@";
+"settings.profileBadgeStandard" = "標準 · %@";
 "settings.tierStandard" = "標準 · 1.9 GB";
 "settings.updateAndRelaunch" = "アップデートして再起動";
 "settings.updateBannerDesc" = "現在のバージョン: %@。GitHub Releases の SHA-256 で検証済みです。";
@@ -376,6 +378,7 @@
 "settings.virtualDriveFooter" = "Folded Cloud は iCloud Drive のように Finder に直接統合されます。このウィンドウを閉じてもメニューバーで静かに動作し続けます。";
 "settings.virtualDriveSection" = "Finder の仮想ドライブ";
 "settings.whatsNew" = "新機能";
+"startup.preparingDriveSubtitle" = "Finder の仮想ドライブを準備中…";
 "tab.general" = "一般";
 "tab.mirrors" = "ミラー";
 "tab.security" = "暗号化";

@@ -357,6 +357,8 @@
 "settings.streamsSub" = "Одновременных частей при передаче";
 "settings.streamsTitle" = "Потоки загрузки";
 "settings.syncBtn" = "Синхронизировать";
+"settings.profileBadgePremium" = "Premium · %@";
+"settings.profileBadgeStandard" = "Стандарт · %@";
 "settings.tierStandard" = "Стандарт · 1.9 ГБ";
 "settings.updateAndRelaunch" = "Обновить и перезапустить";
 "settings.updateBannerDesc" = "Текущая версия: %@. Обновление проверено по SHA-256 с GitHub Releases.";
@@ -376,6 +378,7 @@
 "settings.virtualDriveFooter" = "Folded Cloud работает как нативный облачный диск прямо в Finder (как iCloud Drive). После закрытия этого окна агент продолжает тихо работать в строке меню.";
 "settings.virtualDriveSection" = "Виртуальный диск в Finder";
 "settings.whatsNew" = "Что нового";
+"startup.preparingDriveSubtitle" = "Подготавливаем виртуальный диск в Finder…";
 "tab.general" = "Основные";
 "tab.mirrors" = "Зеркала";
 "tab.security" = "Шифрование";

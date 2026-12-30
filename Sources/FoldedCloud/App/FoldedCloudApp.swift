@@ -181,7 +181,10 @@ struct FoldedCloudApp: App {
                     await model.bootstrap()
                 }
         }
-        .defaultSize(width: 460, height: 590)
+        .defaultSize(
+            width: model.hasSavedSession ? 790 : 460,
+            height: model.hasSavedSession ? 550 : 590
+        )
         .windowResizability(.contentSize)
         .commands {
             CommandGroup(replacing: .newItem) {
@@ -226,40 +229,79 @@ struct RootRouterView: View {
         CommandLine.arguments.contains("--background")
     }
 
-    private var fixedWindowSize: CGSize? {
+    private enum ActiveRoute: Equatable {
+        case splash
+        case auth
+        case onboarding
+        case settings
+    }
+
+    private var activeRoute: ActiveRoute {
         switch model.authState {
+        case .idle:
+            return model.config.hasTelegramCredentials ? .splash : .auth
+        case .confirmingSignIn:
+            return .splash
         case .ready:
             if model.isPreparingWorkspace {
-                return CGSize(width: 460, height: 590)
+                return .splash
             } else if model.needsOnboarding {
-                return CGSize(width: 560, height: 560)
+                return .onboarding
             } else {
-                return nil
+                return .settings
             }
         default:
+            return .auth
+        }
+    }
+
+    private var fixedWindowSize: CGSize? {
+        switch activeRoute {
+        case .splash:
+            // Returning users open directly at the Settings window geometry -> zero jump on cross-fade!
+            return model.hasSavedSession
+                ? CGSize(width: 790, height: 550)
+                : CGSize(width: 460, height: 590)
+        case .auth:
             return CGSize(width: 460, height: 590)
+        case .onboarding:
+            return CGSize(width: 560, height: 560)
+        case .settings:
+            return nil
         }
     }
 
     var body: some View {
-        Group {
-            switch model.authState {
-            case .ready:
-                if model.isPreparingWorkspace {
-                    AuthFlowView()
-                        .frame(width: 460, height: 590)
-                } else if model.needsOnboarding {
-                    OnboardingStorageView()
-                        .frame(width: 560, height: 560)
-                } else {
-                    SettingsView()
-                }
-            default:
+        ZStack {
+            switch activeRoute {
+            case .splash:
+                let splashSize = model.hasSavedSession
+                    ? CGSize(width: 790, height: 550)
+                    : CGSize(width: 460, height: 590)
+                StartupSplashView()
+                    .frame(width: splashSize.width, height: splashSize.height)
+                    .transition(.opacity)
+            case .onboarding:
+                OnboardingStorageView()
+                    .frame(width: 560, height: 560)
+                    .transition(.opacity)
+            case .settings:
+                SettingsView()
+                    .transition(.opacity)
+            case .auth:
                 AuthFlowView()
                     .frame(width: 460, height: 590)
+                    .transition(.opacity)
             }
         }
-        .background(WindowFrameEnforcer(fixedSize: fixedWindowSize))
+        .animation(.easeInOut(duration: 0.25), value: activeRoute)
+        .background(
+            WindowFrameEnforcer(
+                routeKey: String(describing: activeRoute),
+                fixedSize: fixedWindowSize,
+                settingsIdealSize: CGSize(width: 790, height: 550)
+            )
+        )
         .onAppear {
             model.registerMainWindowOpener {
                 openWindow(id: "main")
@@ -316,29 +358,82 @@ struct RootRouterView: View {
 }
 
 private struct WindowFrameEnforcer: NSViewRepresentable {
+    let routeKey: String
     let fixedSize: CGSize?
+    let settingsIdealSize: CGSize
+
+    final class Coordinator {
+        var hasAppliedInitialFrame = false
+        var lastRouteKey: String?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
+        let coordinator = context.coordinator
         DispatchQueue.main.async {
-            apply(to: view.window)
+            apply(to: view.window, coordinator: coordinator)
         }
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
+        let coordinator = context.coordinator
         DispatchQueue.main.async {
-            apply(to: nsView.window)
+            apply(to: nsView.window, coordinator: coordinator)
         }
     }
 
     @MainActor
-    private func apply(to window: NSWindow?) {
-        guard let window, let size = fixedSize else { return }
-        let current = window.contentRect(forFrameRect: window.frame).size
-        if abs(current.width - size.width) > 2 || abs(current.height - size.height) > 2 {
+    private func apply(to window: NSWindow?, coordinator: Coordinator) {
+        guard let window else { return }
+
+        let targetContentSize: CGSize?
+        if let fixedSize {
+            targetContentSize = fixedSize
+        } else if coordinator.lastRouteKey != routeKey {
+            // Entering user-resizable SettingsView from a smaller fixed view (Auth / Onboarding):
+            // smoothly expand once to ideal width, then never override user resizing.
+            let current = window.contentRect(forFrameRect: window.frame).size
+            if current.width < settingsIdealSize.width - 30 || current.height < settingsIdealSize.height - 40 {
+                targetContentSize = settingsIdealSize
+            } else {
+                targetContentSize = nil
+            }
+        } else {
+            targetContentSize = nil
+        }
+
+        coordinator.lastRouteKey = routeKey
+
+        guard let size = targetContentSize else {
+            coordinator.hasAppliedInitialFrame = true
+            return
+        }
+
+        let currentContent = window.contentRect(forFrameRect: window.frame).size
+        guard abs(currentContent.width - size.width) > 2 || abs(currentContent.height - size.height) > 2 else {
+            coordinator.hasAppliedInitialFrame = true
+            return
+        }
+
+        if !coordinator.hasAppliedInitialFrame {
+            coordinator.hasAppliedInitialFrame = true
             window.setContentSize(size)
             window.center()
+        } else {
+            // Preserve window center smoothly across stage transitions
+            let newFrameSize = window.frameRect(forContentRect: NSRect(origin: .zero, size: size)).size
+            var origin = NSPoint(
+                x: window.frame.midX - newFrameSize.width / 2,
+                y: window.frame.midY - newFrameSize.height / 2
+            )
+            if let visible = window.screen?.visibleFrame {
+                origin.x = max(visible.minX + 16, min(origin.x, visible.maxX - newFrameSize.width - 16))
+                origin.y = max(visible.minY + 16, min(origin.y, visible.maxY - newFrameSize.height - 16))
+            }
+            window.setFrame(NSRect(origin: origin, size: newFrameSize), display: true, animate: true)
         }
     }
 }

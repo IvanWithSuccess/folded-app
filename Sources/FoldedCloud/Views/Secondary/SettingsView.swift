@@ -48,7 +48,7 @@ struct SettingsView: View {
                         .fixedSize()
                 }
 
-                Spacer(minLength: 8)
+                Spacer(minLength: 12)
 
                 Picker("", selection: $bindable.selectedSettingsTab) {
                     ForEach(SettingsTab.allCases) { tab in
@@ -57,9 +57,9 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 340)
+                .frame(minWidth: 428, idealWidth: 448, maxWidth: 480)
 
-                Spacer(minLength: 8)
+                Spacer(minLength: 12)
 
                 HStack(spacing: 8) {
                     Button {
@@ -145,7 +145,7 @@ struct SettingsView: View {
             .animation(.spring(response: 0.3, dampingFraction: 0.86), value: model.fileProviderStatus)
         }
         .background(Color(nsColor: .windowBackgroundColor))
-        .frame(minWidth: 700, idealWidth: 740, minHeight: 500, idealHeight: 540)
+        .frame(minWidth: 760, idealWidth: 790, minHeight: 510, idealHeight: 550)
         .onAppear {
             model.refreshAutostartState()
             Task { await model.refreshFileProviderStatus() }
@@ -282,7 +282,7 @@ struct SettingsView: View {
             VStack(spacing: 18) {
                 content()
             }
-            .frame(maxWidth: 640)
+            .frame(maxWidth: 660)
             .padding(.horizontal, 24)
             .padding(.vertical, 20)
             .frame(maxWidth: .infinity)
@@ -319,10 +319,18 @@ struct SettingsView: View {
                     Text(model.userProfile?.displayName ?? L10n.tr("settings.notSignedIn"))
                         .font(.system(size: 14.5, weight: .semibold))
                     if let profile = model.userProfile {
-                        Text(profile.isPremium ? L10n.tr("onboarding.premiumBadge") : L10n.tr("settings.tierStandard"))
+                        let occupiedDiskSize = ByteCountFormatter.string(
+                            fromByteCount: model.storageStats.totalCloudBytes,
+                            countStyle: .file
+                        )
+                        Text(
+                            profile.isPremium
+                                ? L10n.tr("settings.profileBadgePremium", occupiedDiskSize)
+                                : L10n.tr("settings.profileBadgeStandard", occupiedDiskSize)
+                        )
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(profile.isPremium ? .purple : .secondary)
-                            .padding(.horizontal, 7)
+                            .padding(.horizontal, 8)
                             .padding(.vertical, 2)
                             .background(
                                 (profile.isPremium ? Color.purple : Color.primary).opacity(0.08),

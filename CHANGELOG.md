@@ -3,6 +3,14 @@
 All notable changes to **Folded Cloud (macOS · Swift)** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versioning adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.0.9] — 2026-12-31
+
+### Changed
+- **Profile Badge Shows Total Cloud Storage Usage:** Replaced the chunk-size label next to the user's account name in Settings with the live total occupied virtual disk volume (`Standard · 5.49 GB` / `Premium · 5.49 GB`, localized across all 8 languages), hydrated immediately from SQLite on launch.
+- **Breathing Room for Localized Settings Tabs:** Widened the Preferences segmented tab bar (`428–480pt`) and ideal window width (`790 × 550`) so Russian, Ukrainian, German, French, and Spanish tab titles sit comfortably with generous horizontal margins.
+- **Centered Menu Bar Synced Status:** Centered the idle *"All files synced"* status and disk summary horizontally and vertically inside the fixed-height Menu Bar popover slot, preserving zero-jump stability during active transfers.
+- **Redesigned Native Startup & Workspace Loading Screen (`StartupSplashView`):** Replaced the old login-card spinner box on launch with a clean, Apple-native startup splash featuring a softly breathing app icon halo, sleek animated capsule progress bar, smoothly cross-fading status copy, and immediate matching window geometry for returning users (eliminating login-screen flashes and window size jumps on launch).
+
 ## [2.0.8] — 2026-12-30
 
 ### Fixed

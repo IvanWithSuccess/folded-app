@@ -668,3 +668,169 @@ private struct ApplePrimaryButtonStyle: ButtonStyle {
             .animation(.spring(response: 0.2, dampingFraction: 0.8), value: configuration.isPressed)
     }
 }
+
+// MARK: - Native Apple Startup & Workspace Loading Splash
+
+/// Minimal, serene macOS launch & workspace-connection screen.
+/// Replaces the old login-card spinner box so returning users never see misleading sign-in
+/// headers or jarring window jumps while TDLib restores the session and mounts Finder.
+struct StartupSplashView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var colorScheme
+
+    @State private var appeared = false
+    @State private var breathing = false
+    @State private var pillSweep = false
+
+    private var stageCopy: (key: String, title: String, subtitle: String?) {
+        switch model.authState {
+        case .confirmingSignIn:
+            return (
+                "confirming",
+                L10n.tr("auth.confirmedTitle"),
+                L10n.tr("auth.confirmedSubtitle")
+            )
+        case .ready:
+            let subtitle = model.hasSavedSession
+                ? L10n.tr("startup.preparingDriveSubtitle")
+                : L10n.tr("auth.connectingHubSubtitle")
+            return (
+                "preparing_\(model.hasSavedSession)",
+                L10n.tr("auth.connectingHubTitle"),
+                subtitle
+            )
+        default:
+            return (
+                "connecting",
+                L10n.tr("auth.connecting"),
+                nil
+            )
+        }
+    }
+
+    var body: some View {
+        let copy = stageCopy
+
+        ZStack {
+            Color(nsColor: .windowBackgroundColor)
+
+            // Subtle ambient studio glow centered behind the icon
+            RadialGradient(
+                colors: [
+                    Color.accentColor.opacity(colorScheme == .dark ? 0.16 : 0.085),
+                    Color.accentColor.opacity(0.0)
+                ],
+                center: UnitPoint(x: 0.5, y: 0.42),
+                startRadius: 10,
+                endRadius: 230
+            )
+            .allowsHitTesting(false)
+
+            VStack(spacing: 22) {
+                // Hero App Icon with soft breathing aura
+                ZStack {
+                    Circle()
+                        .fill(Color.accentColor.opacity(colorScheme == .dark ? 0.24 : 0.16))
+                        .frame(width: 96, height: 96)
+                        .blur(radius: 26)
+                        .scaleEffect(breathing ? 1.14 : 0.90)
+                        .opacity(breathing ? 0.95 : 0.65)
+                        .animation(
+                            .easeInOut(duration: 2.1).repeatForever(autoreverses: true),
+                            value: breathing
+                        )
+
+                    Image("BrandLogo")
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 72, height: 72)
+                        .clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 17, style: .continuous)
+                                .strokeBorder(
+                                    LinearGradient(
+                                        colors: [
+                                            Color.white.opacity(colorScheme == .dark ? 0.22 : 0.55),
+                                            Color.primary.opacity(0.08)
+                                        ],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    ),
+                                    lineWidth: 0.75
+                                )
+                        )
+                        .shadow(color: Color.accentColor.opacity(colorScheme == .dark ? 0.30 : 0.18), radius: 18, y: 8)
+                        .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.08), radius: 4, y: 2)
+                }
+
+                VStack(spacing: 14) {
+                    Text("Folded Cloud")
+                        .font(.system(size: 22, weight: .semibold))
+                        .tracking(-0.35)
+
+                    // Sleek Apple-style indeterminate capsule progress track
+                    ZStack {
+                        Capsule()
+                            .fill(Color.primary.opacity(colorScheme == .dark ? 0.13 : 0.085))
+                            .frame(width: 176, height: 4)
+
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color.accentColor.opacity(0.25),
+                                        Color.accentColor,
+                                        Color.accentColor.opacity(0.25)
+                                    ],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(width: 66, height: 4)
+                            .offset(x: pillSweep ? 56 : -56)
+                            .animation(
+                                .easeInOut(duration: 1.05).repeatForever(autoreverses: true),
+                                value: pillSweep
+                            )
+                    }
+                    .frame(width: 176, height: 4)
+                    .clipShape(Capsule())
+
+                    // Fixed-height status slot so stage text cross-fades with zero vertical shift
+                    VStack(spacing: 4) {
+                        Text(copy.title)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.primary.opacity(0.82))
+                            .lineLimit(1)
+
+                        if let subtitle = copy.subtitle {
+                            Text(subtitle)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(2)
+                        }
+                    }
+                    .id(copy.key)
+                    .transition(.opacity)
+                    .animation(.easeInOut(duration: 0.22), value: copy.key)
+                    .frame(maxWidth: 320, minHeight: 38, alignment: .top)
+                }
+            }
+            .padding(32)
+            .scaleEffect(appeared ? 1.0 : 0.96)
+            .opacity(appeared ? 1.0 : 0.0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear {
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                appeared = true
+            }
+            DispatchQueue.main.async {
+                breathing = true
+                pillSweep = true
+            }
+        }
+    }
+}
