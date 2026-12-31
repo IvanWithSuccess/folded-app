@@ -2,7 +2,7 @@
 
 This directory contains **90 machine-checked Lean 4 theorems** (`0 sorry`, `0` custom axioms) formally verifying the storage, cryptography, multi-Mac synchronization, folder mirror reconciliation, crash recovery, and non-interference invariants of **Folded Cloud**.
 
-Every push and pull request builds the entire proof suite in CI (`.github/workflows/ci-release.yml`) and fails if any proof breaks or if any `sorry` or `axiom` appears.
+Every push and pull request builds the entire proof suite in CI (`.github/workflows/ci.yml` and `.github/workflows/release.yml`) and fails if any proof breaks or if any `sorry` or `axiom` appears.
 
 ## Running Verification Locally
 

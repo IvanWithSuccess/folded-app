@@ -16,7 +16,7 @@
     </a>
     <img src="https://img.shields.io/badge/Swift-6.0-F05138?style=for-the-badge&logo=swift&logoColor=white" alt="Swift 6" />
     <img src="https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-111111?style=for-the-badge&logo=apple&logoColor=white" alt="macOS 14+" />
-    <img src="https://img.shields.io/badge/Lean%204-58%20Proofs%20Verified-2EA043?style=for-the-badge" alt="Lean 4 Verified" />
+    <img src="https://img.shields.io/badge/Lean%204-90%20Proofs%20Verified-2EA043?style=for-the-badge" alt="Lean 4 Verified" />
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/License-PolyForm%20Shield-orange?style=for-the-badge" alt="License" />
     </a>
@@ -32,7 +32,8 @@
 | Module | What It Does |
 |---|---|
 | **Native Finder Drive (`Apple File Provider`)** | Files and folders live directly in Finder, download on demand, and support Spacebar Quick Look, pre-download thumbnails, macOS Trash, and a native offline status banner (like Google Drive). |
-| **End-to-End Encryption (E2EE)** | Streaming block-level **AES-256-GCM** encryption (`CryptoKit`) on your Mac before files leave the device. Your master key is stored in macOS Keychain with Touch ID protection and Recovery Key export/import. |
+| **End-to-End Encryption (E2EE)** | Streaming block-level **AES-256-GCM** encryption (`CryptoKit`) on your Mac before files leave the device, plus bulk encrypt/decrypt, selective folder scope, crash-safe **master key rotation**, and optional **encrypted manifest metadata (`FLDM`)** with Touch ID & Recovery Key protection. |
+| **Crash-Resumable Storage Maintenance** | Upgrade legacy `v1` manifests to `v2`, unify external Telegram files and mismatched chunk sizes, with peak SSD headroom guards, `FLOOD_WAIT` / offline auto-resume, and strict protection for plain text messages, forwarded posts, and personal captions. |
 | **No File Size Limits** | Constant-memory (`O(1)` RAM) streaming chunking (`StreamChunker`) supporting both standard Telegram accounts (up to 1.9 GB/chunk) and Telegram Premium (up to 3.9 GB/chunk). |
 | **Two-Way Folder Mirrors (`Mac ↔ Cloud`)** | Sync selected Mac folders with the cloud in both directions (including *From Cloud to Mac* reverse mirrors across multiple Macs), SHA-256 deduplication, lossless conflict copies, and **file version history**. |
 | **Storage Channel Privacy Guard** | Connects only to *Saved Messages* or private channels you created with zero extra subscribers (`memberCount == 1`). Continuously monitors for channel deletion, public usernames, or unauthorized members. |
@@ -62,7 +63,7 @@ flowchart LR
 - [`Sources/FoldedCloud`](Sources/FoldedCloud) — macOS Menu Bar agent (`Direct Distribution`): `TDLibService`, `TransferEngine`, `ManifestSyncService`, `MirrorEngine`, `CacheManager`, `AppUpdaterService`, and SwiftUI sign-in, onboarding, and preferences windows.
 - [`Sources/FoldedFileProvider`](Sources/FoldedFileProvider) — Sandboxed `NSFileProviderReplicatedExtension` for Finder integration.
 - [`Sources/FoldedQuickLook`](Sources/FoldedQuickLook) — Sandboxed `QLThumbnailProvider` for fast Finder previews.
-- [`FormalVerification`](FormalVerification) — **58 machine-checked Lean 4 theorems** (`0 sorry`, `0` custom axioms) proving chunking conservation, encryption layout, folder tree acyclicity, versioning, v1→v2 migration, two-way mirror non-destructiveness, `flock` liveness, and channel privacy invariants.
+- [`FormalVerification`](FormalVerification) — **90 machine-checked Lean 4 theorems** (`0 sorry`, `0` custom axioms) proving chunking conservation, encryption layout, folder tree acyclicity, versioning, v1→v2 migration, two-way mirror non-destructiveness, `flock` liveness, channel privacy, storage maintenance non-interference, and multi-Mac key-rotation safety invariants.
 
 ---
 
@@ -99,7 +100,7 @@ xcodegen generate
 # 3. Run all unit, scenario, localization, and security tests
 swift test --package-path Packages/FoldedCore
 
-# 4. (Optional) Verify all 58 Lean 4 formal proofs
+# 4. (Optional) Verify all 90 Lean 4 formal proofs
 (cd FormalVerification && lake build)
 
 # 5. Open the project in Xcode and press ⌘R
