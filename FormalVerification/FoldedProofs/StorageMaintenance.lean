@@ -160,4 +160,32 @@ theorem small_single_chunk_never_rechunked
   have h2 : ¬(chunkCount > 1) := by omega
   simp [h1, h2]
 
+def requiredMaintenancePeakBytes
+    (fileSize maxOldChunk targetChunk e2eeOverhead headroom : Nat) : Nat :=
+  fileSize + max maxOldChunk (min fileSize targetChunk + e2eeOverhead) + headroom
+
+/-- Theorem 12: Peak maintenance disk check ALWAYS covers sequential download staging (`fileSize + maxOldChunk + headroom`). -/
+theorem maint_peak_covers_download
+    (fileSize maxOldChunk targetChunk e2eeOverhead headroom : Nat) :
+    fileSize + maxOldChunk + headroom ≤
+      requiredMaintenancePeakBytes fileSize maxOldChunk targetChunk e2eeOverhead headroom := by
+  unfold requiredMaintenancePeakBytes
+  omega
+
+/-- Theorem 13: Peak maintenance disk check ALWAYS covers upload re-chunking + E2EE (`fileSize + min(fileSize, targetChunk) + e2eeOverhead + headroom`). -/
+theorem maint_peak_covers_upload
+    (fileSize maxOldChunk targetChunk e2eeOverhead headroom : Nat) :
+    fileSize + (min fileSize targetChunk + e2eeOverhead) + headroom ≤
+      requiredMaintenancePeakBytes fileSize maxOldChunk targetChunk e2eeOverhead headroom := by
+  unfold requiredMaintenancePeakBytes
+  omega
+
+/-- Theorem 14: Enlarging `targetChunk` (e.g. 500 MB -> 3.9 GB) monotonically preserves or raises the peak SSD requirement. -/
+theorem maint_peak_monotone_in_target
+    (fileSize maxOldChunk t1 t2 e2eeOverhead headroom : Nat) (hLe : t1 ≤ t2) :
+    requiredMaintenancePeakBytes fileSize maxOldChunk t1 e2eeOverhead headroom ≤
+      requiredMaintenancePeakBytes fileSize maxOldChunk t2 e2eeOverhead headroom := by
+  unfold requiredMaintenancePeakBytes
+  omega
+
 end FoldedProofs.StorageMaintenance

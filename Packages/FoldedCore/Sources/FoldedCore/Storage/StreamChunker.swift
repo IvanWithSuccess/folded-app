@@ -269,6 +269,66 @@ public enum DiskSpaceGuard {
         return safeFile + allChunks + safeHeadroom
     }
 
+    /// Exact AES-256-GCM block overhead for one encrypted chunk (64-byte FLDE header + 16-byte tag per 1 MiB block).
+    public static func encryptedChunkOverheadBytes(plainChunkSize: Int64) -> Int64 {
+        let safePlain = max(0, plainChunkSize)
+        let blockSize = Int64(EncryptedChunkHeader.defaultBlockSize)
+        let blocks = safePlain == 0 ? Int64(0) : ((safePlain + blockSize - 1) / blockSize)
+        return Int64(EncryptedChunkHeader.headerSize) + blocks * Int64(EncryptedChunkHeader.gcmTagSize)
+    }
+
+    /// Computes TRUE peak temporary SSD bytes required to transform a single file during maintenance
+    /// (covering BOTH download staging AND upload re-chunking/encryption, e.g. 500 MB -> 3.9 GB upward re-chunking!):
+    /// `fileSize + max(largestOldChunk, min(fileSize, targetChunkSize) + e2eeOverhead) + headroomBytes`.
+    public static func requiredMaintenancePeakBytes(
+        fileSize: Int64,
+        oldChunkStoredSizes: [Int64],
+        targetChunkSize: Int64,
+        willEncrypt: Bool,
+        headroomBytes: Int64 = safetyHeadroomBytes
+    ) -> Int64 {
+        let safeFile = max(0, fileSize)
+        let safeTarget = max(1, targetChunkSize)
+        let safeHeadroom = max(0, headroomBytes)
+
+        let maxOldChunk = oldChunkStoredSizes.map { max(0, $0) }.max() ?? 0
+        let rawNewChunk = min(safeFile, safeTarget)
+        let newChunkOverhead = willEncrypt ? encryptedChunkOverheadBytes(plainChunkSize: rawNewChunk) : 0
+        let maxNewChunk = rawNewChunk + newChunkOverhead
+
+        return safeFile + max(maxOldChunk, maxNewChunk) + safeHeadroom
+    }
+
+    /// Computes the maximum peak temporary SSD requirement across a batch of maintenance files.
+    /// Since maintenance processes strictly one file at a time and deletes temp files immediately,
+    /// peak SSD space is governed solely by the single largest file in the selection.
+    public static func maxMaintenanceBatchPeakBytes(
+        files: [FileRecord],
+        targetChunkSize: Int64,
+        willEncrypt: Bool,
+        headroomBytes: Int64 = safetyHeadroomBytes
+    ) -> Int64 {
+        var peak: Int64 = 0
+        for file in files {
+            // Estimate existing largest chunk conservatively as min(file.size, max(file.chunkSize, 1))
+            let estOldChunk = min(max(0, file.size), max(1, file.chunkSize))
+            let oldStored = file.isEncrypted
+                ? estOldChunk + encryptedChunkOverheadBytes(plainChunkSize: estOldChunk)
+                : estOldChunk
+            let needed = requiredMaintenancePeakBytes(
+                fileSize: file.size,
+                oldChunkStoredSizes: [oldStored],
+                targetChunkSize: targetChunkSize,
+                willEncrypt: willEncrypt,
+                headroomBytes: headroomBytes
+            )
+            if needed > peak {
+                peak = needed
+            }
+        }
+        return peak
+    }
+
     /// Decides whether a download should use sequential chunk-by-chunk streaming (deleting each chunk right after appending)
     /// instead of downloading all chunks in parallel.
     public static func shouldStreamSequentially(

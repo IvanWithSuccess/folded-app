@@ -2,6 +2,19 @@ import Foundation
 
 // MARK: - Maintenance Operations & Persistent Checkpoint Models
 
+public enum MaintenanceDiskError: Error, LocalizedError, Sendable, Equatable {
+    case insufficientDiskSpace(requiredBytes: Int64, availableBytes: Int64, fileName: String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .insufficientDiskSpace(let req, let avail, _):
+            let needStr = ByteCountFormatter.string(fromByteCount: req, countStyle: .file)
+            let availStr = ByteCountFormatter.string(fromByteCount: avail, countStyle: .file)
+            return L10n.tr("maint.err.lowDiskAutoPause", needStr, availStr)
+        }
+    }
+}
+
 public enum MaintenanceOperation: String, Codable, Sendable, Equatable, CaseIterable {
     case encryptAll
     case decryptAll

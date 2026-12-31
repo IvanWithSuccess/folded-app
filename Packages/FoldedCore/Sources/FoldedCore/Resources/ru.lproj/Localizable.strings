@@ -161,6 +161,7 @@
 "maint.encSection.noEncrypted" = "В этом хранилище нет зашифрованных файлов";
 "maint.encSection.noUnencrypted" = "Все активные файлы уже зашифрованы";
 "maint.encSection.title" = "Обслуживание шифрования";
+"maint.err.lowDiskAutoPause" = "Недостаточно места на диске Mac (нужно %@, свободно %@) — освободите место и нажмите «Продолжить».";
 "maint.err.noKeyForDecrypt" = "Мастер-ключ шифрования отсутствует в Связке ключей. Сначала импортируйте ключ восстановления.";
 "maint.floodWait" = "Ограничение скорости Telegram — пауза %lld сек…";
 "maint.manifestSheet.cleanV1Toggle" = "Удалить архивное сообщение манифеста v1 (#folded_manifest) из чата";
@@ -186,6 +187,9 @@
 "maint.sheet.applyE2EE" = "Сразу зашифровать конвертируемые файлы (AES-256-GCM)";
 "maint.sheet.deleteExternal" = "Удалять исходные внешние сообщения в Telegram после подтверждённого переноса";
 "maint.sheet.deleteExternalHint" = "Пересланные сообщения и файлы с личными подписями всё равно всегда сохраняются.";
+"maint.sheet.diskNeedNoAvail" = "Пиковое временное место на SSD: ~%@";
+"maint.sheet.diskNeedOk" = "Пиковое временное место на SSD: ~%@ (доступно: %@)";
+"maint.sheet.diskNeedWarn" = "Мало места на SSD для самого крупного файла: нужно ~%@, доступно %@ (с учётом очищаемого кэша). Освободите место перед запуском, иначе задача автоматически встанет на паузу.";
 "maint.sheet.includeExternal" = "Внешние файлы из Telegram (кроме пересланных)";
 "maint.sheet.includeLegacy" = "Файлы из v1 или без контрольной суммы SHA-256";
 "maint.sheet.includeVersions" = "Включая прошлые версии в истории версий";

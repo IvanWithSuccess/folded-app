@@ -161,6 +161,7 @@
 "maint.encSection.noEncrypted" = "当前存储区没有已加密文件";
 "maint.encSection.noUnencrypted" = "所有活动文件均已加密";
 "maint.encSection.title" = "批量加密维护";
+"maint.err.lowDiskAutoPause" = "Mac 磁盘空间不足（需要 %@，可用 %@）— 请释放空间后点击「继续」。";
 "maint.err.noKeyForDecrypt" = "钥匙串中缺少主密钥。请先导入恢复密钥。";
 "maint.floodWait" = "Telegram 速率限制 — 暂停 %lld 秒…";
 "maint.manifestSheet.cleanV1Toggle" = "从聊天中删除旧版 v1 清单消息（#folded_manifest）";
@@ -186,6 +187,9 @@
 "maint.sheet.applyE2EE" = "转换时同时使用 AES-256-GCM 加密";
 "maint.sheet.deleteExternal" = "验证转换后删除 Telegram 中的原始外部消息";
 "maint.sheet.deleteExternalHint" = "即使开启，转发内容和带个人附言的消息也会始终保留。";
+"maint.sheet.diskNeedNoAvail" = "峰值临时 SSD 空间需求：约 %@";
+"maint.sheet.diskNeedOk" = "峰值临时 SSD 空间：约 %@（可用：%@）";
+"maint.sheet.diskNeedWarn" = "所选最大文件的磁盘空间不足：需要约 %@，可用 %@（含可清理缓存）。请先释放空间，否则任务将在该文件处自动暂停。";
 "maint.sheet.includeExternal" = "Telegram 外部文件（不含转发消息）";
 "maint.sheet.includeLegacy" = "从 v1 迁移或缺少 SHA-256 校验的文件";
 "maint.sheet.includeVersions" = "包含版本历史中的旧版本";

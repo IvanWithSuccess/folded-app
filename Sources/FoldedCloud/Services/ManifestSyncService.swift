@@ -893,7 +893,41 @@ public actor CloudMaintenanceEngine {
                     continue
                 }
 
-                // 3. Fatal missing encryption key -> pause entire job immediately so user can import key!
+                // 3. Insufficient Mac SSD space -> cleanly AUTO-PAUSE job (preserving item as pending + flushing manifest!)
+                if Self.isDiskFullError(error) {
+                    try? database.resetInProgressMaintenanceItems(jobID: jobID)
+                    await flushPendingDeletesWithManifest(job: job)
+                    let friendlyMsg: String
+                    if let diskErr = error as? MaintenanceDiskError {
+                        friendlyMsg = diskErr.localizedDescription
+                    } else {
+                        let availStr = ByteCountFormatter.string(
+                            fromByteCount: DiskSpaceGuard.availableBytes(at: paths.tempDirectory) ?? 0,
+                            countStyle: .file
+                        )
+                        let needStr = ByteCountFormatter.string(
+                            fromByteCount: max(item.fileSize, DiskSpaceGuard.safetyHeadroomBytes),
+                            countStyle: .file
+                        )
+                        friendlyMsg = L10n.tr("maint.err.lowDiskAutoPause", needStr, availStr)
+                    }
+                    try? database.updateMaintenanceJobStatus(jobID: jobID, status: .paused, lastError: friendlyMsg, wasInterrupted: false)
+                    if let pausedJob = try? database.fetchActiveMaintenanceJob(jobID: jobID) {
+                        let snap = MaintenanceProgressSnapshot(
+                            job: pausedJob,
+                            currentFileName: item.fileName,
+                            currentPhase: .idle,
+                            currentFileFraction: 0,
+                            statusDetail: friendlyMsg
+                        )
+                        activeSnapshot = snap
+                        await emitSnapshot(snap)
+                    }
+                    if let onResumeMirrors { await onResumeMirrors() }
+                    return
+                }
+
+                // 4. Fatal missing encryption key -> pause entire job immediately so user can import key!
                 if error is KeychainVaultError {
                     try? database.resetInProgressMaintenanceItems(jobID: jobID)
                     try? database.updateMaintenanceJobStatus(jobID: jobID, status: .paused, lastError: msg, wasInterrupted: false)
@@ -989,6 +1023,15 @@ public actor CloudMaintenanceEngine {
         if targetEncrypt && activeKey == nil {
             throw KeychainVaultError.keyNotFound
         }
+
+        // Step 1b: Peak SSD preflight covering BOTH download AND re-chunking/encryption upload
+        try Task.checkCancellation()
+        try await transferEngine.ensureMaintenanceDiskHeadroom(
+            for: file,
+            existingChunks: existingChunks,
+            targetChunkSize: job.options.targetChunkSize,
+            willEncrypt: targetEncrypt
+        )
 
         try Task.checkCancellation()
         _ = try await transferEngine.downloadFileForMaintenance(file: file, destinationURL: stagingURL) { [weak self] done, total in
@@ -1166,6 +1209,16 @@ public actor CloudMaintenanceEngine {
         for url in items where url.lastPathComponent.hasPrefix("maint-") {
             try? fm.removeItem(at: url)
         }
+    }
+
+    private static func isDiskFullError(_ error: Error) -> Bool {
+        if error is MaintenanceDiskError { return true }
+        if let posix = error as? POSIXError, posix.code == .ENOSPC { return true }
+        if let cocoa = error as? CocoaError, cocoa.code == .fileWriteOutOfSpace { return true }
+        let ns = error as NSError
+        if ns.domain == NSPOSIXErrorDomain && ns.code == Int(ENOSPC) { return true }
+        if ns.domain == NSCocoaErrorDomain && ns.code == NSFileWriteOutOfSpaceError { return true }
+        return false
     }
 }
 

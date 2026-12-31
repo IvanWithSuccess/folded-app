@@ -1021,9 +1021,18 @@ public final class AppModel {
     public func previewMaintenanceSelection(
         operation: MaintenanceOperation,
         options: MaintenanceOptions
-    ) async -> (files: [FileRecord], totalBytes: Int64) {
+    ) async -> (files: [FileRecord], totalBytes: Int64, peakSSDBytes: Int64, availableWithCacheBytes: Int64?) {
         let db = self.database
         let chatID = self.storageChatID
+        let tempDir = self.paths.tempDirectory
+        let cachedBytes = self.storageStats.cachedBytes
+        let willEncrypt: Bool = {
+            switch operation {
+            case .encryptAll: return true
+            case .decryptAll: return false
+            case .reformatStorage: return options.applyEncryption
+            }
+        }()
         return await Task.detached(priority: .utility) {
             let (files, chunkCounts) = (try? db.fetchStorageAuditInputs(storageChatID: chatID)) ?? ([], [:])
             let eligible = StorageMaintenancePolicy.selectEligibleFiles(
@@ -1033,7 +1042,13 @@ public final class AppModel {
                 chunkCounts: chunkCounts
             )
             let bytes = eligible.reduce(Int64(0)) { $0 + $1.size }
-            return (eligible, bytes)
+            let peak = DiskSpaceGuard.maxMaintenanceBatchPeakBytes(
+                files: eligible,
+                targetChunkSize: options.targetChunkSize,
+                willEncrypt: willEncrypt
+            )
+            let avail = DiskSpaceGuard.availableBytes(at: tempDir).map { $0 + max(0, cachedBytes) }
+            return (eligible, bytes, peak, avail)
         }.value
     }
 

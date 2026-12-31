@@ -1484,6 +1484,8 @@ private struct StorageMaintenanceSheet: View {
 
     @State private var previewCount: Int = 0
     @State private var previewBytes: Int64 = 0
+    @State private var previewPeakSSDBytes: Int64 = 0
+    @State private var previewAvailableSSDBytes: Int64? = nil
     @State private var isCalculating: Bool = true
 
     private var currentOptions: MaintenanceOptions {
@@ -1590,25 +1592,57 @@ private struct StorageMaintenanceSheet: View {
                     .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.1 : 0.07), lineWidth: 1)
             )
 
-            // Live Selection Summary
-            HStack(spacing: 8) {
-                if isCalculating {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: previewCount > 0 ? "checkmark.circle.fill" : "info.circle")
-                        .foregroundStyle(previewCount > 0 ? Color.accentColor : Color.secondary)
+            // Live Selection Summary & Peak SSD Preflight
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    if isCalculating {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: previewCount > 0 ? "checkmark.circle.fill" : "info.circle")
+                            .foregroundStyle(previewCount > 0 ? Color.accentColor : Color.secondary)
+                    }
+                    if previewCount > 0 {
+                        let sizeStr = ByteCountFormatter.string(fromByteCount: previewBytes, countStyle: .file)
+                        let trafficStr = ByteCountFormatter.string(fromByteCount: previewBytes * 2, countStyle: .file)
+                        Text(L10n.tr("maint.sheet.previewStats", L10n.filesCount(previewCount), sizeStr, trafficStr))
+                            .font(.system(size: 12, weight: .medium))
+                    } else {
+                        Text(L10n.tr("maint.sheet.previewEmpty"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
                 }
-                if previewCount > 0 {
-                    let sizeStr = ByteCountFormatter.string(fromByteCount: previewBytes, countStyle: .file)
-                    let trafficStr = ByteCountFormatter.string(fromByteCount: previewBytes * 2, countStyle: .file)
-                    Text(L10n.tr("maint.sheet.previewStats", L10n.filesCount(previewCount), sizeStr, trafficStr))
-                        .font(.system(size: 12, weight: .medium))
-                } else {
-                    Text(L10n.tr("maint.sheet.previewEmpty"))
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+
+                if !isCalculating && previewCount > 0 && previewPeakSSDBytes > 0 {
+                    let peakStr = ByteCountFormatter.string(fromByteCount: previewPeakSSDBytes, countStyle: .file)
+                    if let avail = previewAvailableSSDBytes {
+                        let availStr = ByteCountFormatter.string(fromByteCount: avail, countStyle: .file)
+                        let isLowDisk = avail < previewPeakSSDBytes
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: isLowDisk ? "externaldrive.badge.exclamationmark" : "internaldrive")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(isLowDisk ? .red : .secondary)
+                            Text(
+                                isLowDisk
+                                    ? L10n.tr("maint.sheet.diskNeedWarn", peakStr, availStr)
+                                    : L10n.tr("maint.sheet.diskNeedOk", peakStr, availStr)
+                            )
+                            .font(.system(size: 11.5, weight: isLowDisk ? .medium : .regular))
+                            .foregroundStyle(isLowDisk ? .red : .secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else {
+                        HStack(spacing: 6) {
+                            Image(systemName: "internaldrive")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                            Text(L10n.tr("maint.sheet.diskNeedNoAvail", peakStr))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
-                Spacer()
             }
             .padding(.horizontal, 4)
 
@@ -1680,6 +1714,8 @@ private struct StorageMaintenanceSheet: View {
             let res = await model.previewMaintenanceSelection(operation: operation, options: opts)
             previewCount = res.files.count
             previewBytes = res.totalBytes
+            previewPeakSSDBytes = res.peakSSDBytes
+            previewAvailableSSDBytes = res.availableWithCacheBytes
             isCalculating = false
         }
     }

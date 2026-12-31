@@ -161,6 +161,7 @@
 "maint.encSection.noEncrypted" = "このストレージに暗号化ファイルはありません";
 "maint.encSection.noUnencrypted" = "すべてのアクティブなファイルは暗号化済みです";
 "maint.encSection.title" = "一括暗号化メンテナンス";
+"maint.err.lowDiskAutoPause" = "Mac の空き容量が不足しています（必要 %@、空き %@）— 容量を確保して「再開」を押してください。";
 "maint.err.noKeyForDecrypt" = "キーチェーンにマスターキーがありません。先にリカバリーキーをインポートしてください。";
 "maint.floodWait" = "Telegram レート制限 — %lld 秒待機中…";
 "maint.manifestSheet.cleanV1Toggle" = "チャットから旧 v1 マニフェストメッセージ（#folded_manifest）を削除";
@@ -186,6 +187,9 @@
 "maint.sheet.applyE2EE" = "変換後のファイルを AES-256-GCM で暗号化";
 "maint.sheet.deleteExternal" = "変換確認後に Telegram の元の外部メッセージを削除";
 "maint.sheet.deleteExternalHint" = "有効にしても転送メッセージや個人キャプション付きメッセージは常に保護されます。";
+"maint.sheet.diskNeedNoAvail" = "一時 SSD 最大使用量：約 %@";
+"maint.sheet.diskNeedOk" = "一時 SSD 最大使用量：約 %@（利用可能：%@）";
+"maint.sheet.diskNeedWarn" = "最大の選択ファイルに対して空き容量が不足しています：必要 約 %@、利用可能 %@（解放可能キャッシュ含む）。開始前に容量を確保しない場合、自動的に一時停止します。";
 "maint.sheet.includeExternal" = "Telegram の外部ファイル（転送を除く）";
 "maint.sheet.includeLegacy" = "v1 から移行されたファイルまたは SHA-256 未検証のファイル";
 "maint.sheet.includeVersions" = "バージョン履歴の過去バージョンも含める";

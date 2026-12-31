@@ -161,6 +161,7 @@
 "maint.encSection.noEncrypted" = "Keine verschlüsselten Dateien in diesem Speicher";
 "maint.encSection.noUnencrypted" = "Alle aktiven Dateien sind bereits verschlüsselt";
 "maint.encSection.title" = "Verschlüsselungs-Wartung";
+"maint.err.lowDiskAutoPause" = "Nicht genügend Speicherplatz auf dem Mac (benötigt %@, frei %@) — Speicher freigeben und auf „Fortsetzen“ klicken.";
 "maint.err.noKeyForDecrypt" = "Hauptschlüssel fehlt im Schlüsselbund. Importiere zuerst deinen Wiederherstellungsschlüssel.";
 "maint.floodWait" = "Telegram-Ratenlimit — Pause %lld Sek…";
 "maint.manifestSheet.cleanV1Toggle" = "Alte v1-Manifest-Nachricht (#folded_manifest) aus dem Chat entfernen";
@@ -186,6 +187,9 @@
 "maint.sheet.applyE2EE" = "Konvertierte Dateien mit AES-256-GCM verschlüsseln";
 "maint.sheet.deleteExternal" = "Ursprüngliche externe Telegram-Nachrichten nach bestätigter Konvertierung löschen";
 "maint.sheet.deleteExternalHint" = "Weitergeleitete Beiträge und Nachrichten mit persönlichen Texten bleiben immer erhalten.";
+"maint.sheet.diskNeedNoAvail" = "Temporärer SSD-Spitzenbedarf: ~%@";
+"maint.sheet.diskNeedOk" = "Temporärer SSD-Spitzenbedarf: ~%@ (verfügbar: %@)";
+"maint.sheet.diskNeedWarn" = "Wenig SSD-Speicher für die größte gewählte Datei: benötigt ~%@, verfügbar %@ (inkl. freigebbarem Cache). Bitte vor dem Start Speicher freigeben, sonst pausiert der Vorgang automatisch.";
 "maint.sheet.includeExternal" = "Externe Telegram-Dateien (ohne weitergeleitete)";
 "maint.sheet.includeLegacy" = "Aus v1 migrierte Dateien oder ohne SHA-256-Prüfsumme";
 "maint.sheet.includeVersions" = "Vorherige Versionen im Versionsverlauf einbeziehen";

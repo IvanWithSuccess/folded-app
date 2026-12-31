@@ -161,6 +161,7 @@
 "maint.encSection.noEncrypted" = "No encrypted files in this storage hub";
 "maint.encSection.noUnencrypted" = "All active files are already encrypted";
 "maint.encSection.title" = "Bulk Encryption Maintenance";
+"maint.err.lowDiskAutoPause" = "Insufficient disk space on Mac (need %@, free %@) — free up space and click Resume.";
 "maint.err.noKeyForDecrypt" = "Encryption master key is missing from Keychain. Import your Recovery Key first.";
 "maint.floodWait" = "Telegram rate limit — pausing %llds…";
 "maint.manifestSheet.cleanV1Toggle" = "Remove legacy v1 manifest message (#folded_manifest) from chat";
@@ -186,6 +187,9 @@
 "maint.sheet.applyE2EE" = "Encrypt converted files with AES-256-GCM";
 "maint.sheet.deleteExternal" = "Delete original external Telegram messages after verified conversion";
 "maint.sheet.deleteExternalHint" = "Forwarded posts and messages with personal captions are always preserved even when enabled.";
+"maint.sheet.diskNeedNoAvail" = "Peak temporary SSD space needed: ~%@";
+"maint.sheet.diskNeedOk" = "Peak temporary SSD space: ~%@ (available: %@)";
+"maint.sheet.diskNeedWarn" = "Low disk space for the largest selected file: needs ~%@, available %@ (including reclaimable cache). Free up space before starting or the task will auto-pause.";
 "maint.sheet.includeExternal" = "External Telegram files (non-forwarded only)";
 "maint.sheet.includeLegacy" = "Files migrated from v1 or missing SHA-256 verification";
 "maint.sheet.includeVersions" = "Include previous versions in version history";

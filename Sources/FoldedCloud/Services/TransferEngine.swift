@@ -939,6 +939,36 @@ public actor TransferEngine {
 
     // MARK: - Low-Footprint Maintenance Helpers (Download / Transform / Upload)
 
+    /// Verifies peak temporary SSD space BEFORE downloading or staging a maintenance file,
+    /// accounting for BOTH download staging AND upload re-chunking/E2EE (`fileSize + max(oldChunk, newChunk) + 256 MiB`).
+    /// Automatically evicts Folded Cloud's own LRU cache first; throws `MaintenanceDiskError.insufficientDiskSpace`
+    /// if the Mac SSD still lacks space so the engine can cleanly auto-pause without losing progress.
+    public func ensureMaintenanceDiskHeadroom(
+        for file: FileRecord,
+        existingChunks: [ChunkRecord],
+        targetChunkSize: Int64,
+        willEncrypt: Bool
+    ) async throws {
+        let oldChunkSizes = existingChunks.map { max($0.storedSize, $0.plainSize) }
+        let peakRequired = DiskSpaceGuard.requiredMaintenancePeakBytes(
+            fileSize: file.size,
+            oldChunkStoredSizes: oldChunkSizes,
+            targetChunkSize: targetChunkSize,
+            willEncrypt: willEncrypt
+        )
+        guard let avail = DiskSpaceGuard.availableBytes(at: paths.tempDirectory) else { return }
+        if avail < peakRequired {
+            _ = try? await cacheManager.evictAtLeast(bytesNeeded: peakRequired - avail)
+            if let freshAvail = DiskSpaceGuard.availableBytes(at: paths.tempDirectory), freshAvail < peakRequired {
+                throw MaintenanceDiskError.insufficientDiskSpace(
+                    requiredBytes: peakRequired,
+                    availableBytes: freshAvail,
+                    fileName: file.name
+                )
+            }
+        }
+    }
+
     /// Downloads & decrypts a file directly to `destinationURL` using sequential low-SSD streaming
     /// without polluting `cache/` or user-facing Menu Bar transfer items.
     public func downloadFileForMaintenance(
@@ -946,8 +976,19 @@ public actor TransferEngine {
         destinationURL: URL,
         onProgress: (@Sendable (Int64, Int64) -> Void)? = nil
     ) async throws -> URL {
-        // Fast path: if already cached locally, copy straight to staging without network traffic!
+        // Fast path: if already cached locally, verify headroom and copy straight to staging without network traffic!
         if let cached = await cacheManager.cachedFileURL(for: file.id) {
+            let needForCopy = max(0, file.size) + DiskSpaceGuard.safetyHeadroomBytes
+            if let avail = DiskSpaceGuard.availableBytes(at: destinationURL), avail < needForCopy {
+                _ = try? await cacheManager.evictAtLeast(bytesNeeded: needForCopy - avail)
+                if let freshAvail = DiskSpaceGuard.availableBytes(at: destinationURL), freshAvail < needForCopy {
+                    throw MaintenanceDiskError.insufficientDiskSpace(
+                        requiredBytes: needForCopy,
+                        availableBytes: freshAvail,
+                        fileName: file.name
+                    )
+                }
+            }
             try? FileManager.default.removeItem(at: destinationURL)
             try FileManager.default.copyItem(at: cached, to: destinationURL)
             onProgress?(file.size, file.size)
@@ -969,10 +1010,10 @@ public actor TransferEngine {
         if let avail = DiskSpaceGuard.availableBytes(at: destinationURL), avail < requiredBytes {
             _ = try? await cacheManager.evictAtLeast(bytesNeeded: requiredBytes - avail)
             if let freshAvail = DiskSpaceGuard.availableBytes(at: destinationURL), freshAvail < requiredBytes {
-                let needStr = ByteCountFormatter.string(fromByteCount: requiredBytes, countStyle: .file)
-                let availStr = ByteCountFormatter.string(fromByteCount: freshAvail, countStyle: .file)
-                throw TDLibServiceError.downloadFailed(
-                    L10n.tr("transfer.err.insufficientDiskSpace", needStr, availStr)
+                throw MaintenanceDiskError.insufficientDiskSpace(
+                    requiredBytes: requiredBytes,
+                    availableBytes: freshAvail,
+                    fileName: file.name
                 )
             }
         }
@@ -1050,6 +1091,21 @@ public actor TransferEngine {
         do {
             for planItem in plan {
                 try Task.checkCancellation()
+
+                // Verify live SSD headroom right before writing each prepared chunk (guards against concurrent apps filling disk!)
+                let chunkOverhead = encrypt ? DiskSpaceGuard.encryptedChunkOverheadBytes(plainChunkSize: planItem.plainSize) : 0
+                let chunkNeed = planItem.plainSize + chunkOverhead + DiskSpaceGuard.safetyHeadroomBytes
+                if let avail = DiskSpaceGuard.availableBytes(at: tempDir), avail < chunkNeed {
+                    _ = try? await cacheManager.evictAtLeast(bytesNeeded: chunkNeed - avail)
+                    if let freshAvail = DiskSpaceGuard.availableBytes(at: tempDir), freshAvail < chunkNeed {
+                        throw MaintenanceDiskError.insufficientDiskSpace(
+                            requiredBytes: chunkNeed,
+                            availableBytes: freshAvail,
+                            fileName: sourceURL.lastPathComponent
+                        )
+                    }
+                }
+
                 let prepared = try await Task.detached(priority: .utility) {
                     try StreamChunker.prepareChunk(
                         sourceURL: sourceURL,

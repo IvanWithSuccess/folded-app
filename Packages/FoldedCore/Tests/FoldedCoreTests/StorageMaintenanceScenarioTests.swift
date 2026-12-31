@@ -309,5 +309,51 @@ struct StorageMaintenanceScenarioTests {
         #expect(StorageMaintenancePolicy.nextBackoffSeconds(attempt: 4) == 30)
         #expect(StorageMaintenancePolicy.nextBackoffSeconds(attempt: 100) == 30)
     }
+
+    @Test("DiskSpaceGuard maintenance peak accounts for BOTH download and upward/downward re-chunking + E2EE overhead")
+    func maintenancePeakDiskSpaceGuard() {
+        let mb: Int64 = 1024 * 1024
+        let mb500: Int64 = 500 * mb
+        let gb19: Int64 = 1900 * mb
+        let gb39: Int64 = 3900 * mb
+        let gb4: Int64 = 4096 * mb
+        let headroom = DiskSpaceGuard.safetyHeadroomBytes
+
+        // Upward re-chunking (500 MB -> 3.9 GB) with E2EE on a 4 GB file:
+        // peak MUST cover 4 GB staging + 3.9 GB new encrypted chunk + 256 MiB headroom (NOT just +500 MB!)
+        let upwardPeak = DiskSpaceGuard.requiredMaintenancePeakBytes(
+            fileSize: gb4,
+            oldChunkStoredSizes: [mb500, mb500],
+            targetChunkSize: gb39,
+            willEncrypt: true
+        )
+        let expectedNewChunkWithE2EE = gb39 + DiskSpaceGuard.encryptedChunkOverheadBytes(plainChunkSize: gb39)
+        #expect(upwardPeak == gb4 + expectedNewChunkWithE2EE + headroom)
+        #expect(upwardPeak > gb4 + mb500 + headroom)
+
+        // Downward re-chunking (1.9 GB -> 500 MB) on a 4 GB file:
+        // peak MUST still cover 4 GB staging + 1.9 GB largest old download chunk + 256 MiB headroom!
+        let downwardPeak = DiskSpaceGuard.requiredMaintenancePeakBytes(
+            fileSize: gb4,
+            oldChunkStoredSizes: [gb19, gb19, 296 * mb],
+            targetChunkSize: mb500,
+            willEncrypt: false
+        )
+        #expect(downwardPeak == gb4 + gb19 + headroom)
+
+        // Batch of 50 small 10 MB files + 1 large 1 GB file:
+        // peak is governed ONLY by the single largest file (~2 GB + headroom), NEVER the 1.5 GB sum * 2!
+        var batch: [FileRecord] = (0..<50).map { i in
+            FileRecord(id: "s-\(i)", name: "s\(i).jpg", size: 10 * mb, chunkSize: gb19, storageChatID: 1)
+        }
+        let oneGB: Int64 = 1024 * mb
+        batch.append(FileRecord(id: "big", name: "big.mov", size: oneGB, chunkSize: gb19, storageChatID: 1))
+        let batchPeak = DiskSpaceGuard.maxMaintenanceBatchPeakBytes(
+            files: batch,
+            targetChunkSize: gb19,
+            willEncrypt: false
+        )
+        #expect(batchPeak == oneGB + oneGB + headroom)
+    }
 }
 
