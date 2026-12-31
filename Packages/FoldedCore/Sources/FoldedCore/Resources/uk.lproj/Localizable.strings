@@ -209,6 +209,7 @@
 "mirrors.keepHistory" = "Зберігати історію версій при зміні файлів";
 "mirrors.localFolder" = "Локальна папка";
 "mirrors.macToCloud" = "З Mac у хмару…";
+"mirrors.moreActions" = "Дії з дзеркалом";
 "mirrors.newCloudFolderLabel" = "Назва нової папки у Folded Cloud";
 "mirrors.newCloudFolderPlaceholder" = "Назва папки в хмарі";
 "mirrors.noCloudFoldersDesc" = "Створіть папку на диску Folded Cloud у Finder або натисніть кнопку оновлення зверху, якщо папки ще синхронізуються.";

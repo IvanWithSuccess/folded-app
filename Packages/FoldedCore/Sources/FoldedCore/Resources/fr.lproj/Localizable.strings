@@ -209,6 +209,7 @@
 "mirrors.keepHistory" = "Conserver l’historique des versions lors des modifications";
 "mirrors.localFolder" = "Dossier local";
 "mirrors.macToCloud" = "Du Mac vers le cloud…";
+"mirrors.moreActions" = "Actions du miroir";
 "mirrors.newCloudFolderLabel" = "Nom du nouveau dossier dans Folded Cloud";
 "mirrors.newCloudFolderPlaceholder" = "Nom du dossier cloud";
 "mirrors.noCloudFoldersDesc" = "Créez un dossier dans Folded Cloud via le Finder ou actualisez ci-dessus si la synchronisation est en cours.";

@@ -3,6 +3,11 @@
 All notable changes to **Folded Cloud (macOS · Swift)** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versioning adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.0.10] — 2026-12-31
+
+### Changed
+- **Unified Apple System Settings Design for Mirrors Tab (`MirrorsView`):** Rebuilt the Mirrors tab to share the exact same centered `660pt` layout, `SettingsGroup` rounded card (`cornerRadius: 12`), `28×28` gradient SF Symbol tiles, inset row dividers, and section header/footer typography as the General, Storage, and Encryption tabs — replacing the stacked sub-header, scattered pill badges, and blue link rows with a clean inline status indicator, `Versions…` button, toggle switch, and compact `⋯` actions menu. Also displays friendly folder names such as `iCloud Drive` instead of raw container IDs like `com~apple~CloudDocs`.
+
 ## [2.0.9] — 2026-12-31
 
 ### Changed

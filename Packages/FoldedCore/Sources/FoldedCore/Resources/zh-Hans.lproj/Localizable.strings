@@ -209,6 +209,7 @@
 "mirrors.keepHistory" = "文件更改时保留版本历史";
 "mirrors.localFolder" = "本地文件夹";
 "mirrors.macToCloud" = "从 Mac 到云端…";
+"mirrors.moreActions" = "镜像操作";
 "mirrors.newCloudFolderLabel" = "Folded Cloud 中的新文件夹名称";
 "mirrors.newCloudFolderPlaceholder" = "云端文件夹名称";
 "mirrors.noCloudFoldersDesc" = "请在访达的 Folded Cloud 中创建文件夹，或点击上方刷新按钮。";

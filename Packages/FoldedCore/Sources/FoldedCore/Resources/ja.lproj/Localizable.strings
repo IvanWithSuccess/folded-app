@@ -209,6 +209,7 @@
 "mirrors.keepHistory" = "ファイル変更時にバージョン履歴を保存";
 "mirrors.localFolder" = "ローカルフォルダ";
 "mirrors.macToCloud" = "Mac からクラウドへ…";
+"mirrors.moreActions" = "ミラーの操作";
 "mirrors.newCloudFolderLabel" = "Folded Cloud の新しいフォルダ名";
 "mirrors.newCloudFolderPlaceholder" = "クラウドフォルダ名";
 "mirrors.noCloudFoldersDesc" = "Finder の Folded Cloud 内にフォルダを作成するか、同期中の場合は上の更新ボタンを押してください。";

@@ -209,6 +209,7 @@
 "mirrors.keepHistory" = "Guardar historial de versiones al cambiar archivos";
 "mirrors.localFolder" = "Carpeta local";
 "mirrors.macToCloud" = "Del Mac a la nube…";
+"mirrors.moreActions" = "Acciones del espejo";
 "mirrors.newCloudFolderLabel" = "Nombre de la nueva carpeta en Folded Cloud";
 "mirrors.newCloudFolderPlaceholder" = "Nombre de la carpeta en la nube";
 "mirrors.noCloudFoldersDesc" = "Crea una carpeta en Folded Cloud desde Finder o pulsa actualizar arriba si aún se sincronizan.";
