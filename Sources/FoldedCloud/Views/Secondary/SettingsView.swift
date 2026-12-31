@@ -116,6 +116,13 @@ struct SettingsView: View {
                 Divider()
             }
 
+            // Encrypted Manifest Recovery Key Banner (when signing in on a second Mac)
+            if model.manifestRequiresRecoveryKey {
+                encryptedManifestKeyBanner
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                Divider()
+            }
+
             // Active / Paused / Interrupted Cloud Maintenance Banner (Pause / Resume / Cancel)
             if let maint = model.maintenanceSnapshot {
                 maintenanceProgressBanner(maint)
@@ -917,6 +924,23 @@ struct SettingsView: View {
             Divider().padding(.leading, 48)
 
             SettingsRow(
+                icon: "doc.text.fill",
+                iconColor: .indigo,
+                title: L10n.tr("maint.encSection.manifestEncTitle"),
+                subtitle: L10n.tr("maint.encSection.manifestEncSub")
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { model.isManifestEncryptionEnabled },
+                    set: { val in Task { await model.setManifestEncryptionEnabled(val) } }
+                ))
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .disabled(model.isMaintenanceActive || model.storageChatID == 0)
+            }
+
+            Divider().padding(.leading, 48)
+
+            SettingsRow(
                 icon: "key.fill",
                 iconColor: .yellow,
                 title: L10n.tr("settings.recoveryKeyTitle"),
@@ -1008,7 +1032,51 @@ struct SettingsView: View {
                 .buttonStyle(.bordered)
                 .disabled(model.maintenanceSnapshot != nil || model.storageChatID == 0 || audit.encryptedFiles == 0 || !model.keychain.hasMasterKey())
             }
+
+            Divider().padding(.leading, 48)
+
+            SettingsRow(
+                icon: "arrow.triangle.2.circlepath.circle.fill",
+                iconColor: .purple,
+                title: L10n.tr("maint.encSection.rotateTitle"),
+                subtitle: audit.encryptedFiles > 0
+                    ? L10n.tr("maint.encSection.rotateSub", L10n.filesCount(audit.encryptedFiles), encSize)
+                    : L10n.tr("maint.encSection.rotateSubZero")
+            ) {
+                Button(L10n.tr("maint.encSection.rotateBtn")) {
+                    activeMaintenanceSheet = MaintenanceSheetMode(operation: .rotateKey)
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.maintenanceSnapshot != nil || model.storageChatID == 0 || !model.keychain.hasMasterKey())
+            }
         }
+    }
+
+    private var encryptedManifestKeyBanner: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "lock.shield.fill")
+                .font(.system(size: 16))
+                .foregroundStyle(.indigo)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L10n.tr("maint.manifestKeyBanner.title"))
+                    .font(.system(size: 13, weight: .semibold))
+                Text(L10n.tr("maint.manifestKeyBanner.desc"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 8)
+
+            Button(L10n.tr("settings.importEllipsis")) {
+                showImportKeySheet = true
+            }
+            .buttonStyle(.borderedProminent)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .background(Color.indigo.opacity(colorScheme == .dark ? 0.16 : 0.08))
     }
 
     // MARK: - Active / Paused Cloud Maintenance Progress Banner
@@ -1116,6 +1184,7 @@ struct SettingsView: View {
         case .encryptAll: return L10n.tr("maint.op.encrypt")
         case .decryptAll: return L10n.tr("maint.op.decrypt")
         case .reformatStorage: return L10n.tr("maint.op.reformat")
+        case .rotateKey: return L10n.tr("maint.op.rotateKey")
         }
     }
 
@@ -1481,6 +1550,8 @@ private struct StorageMaintenanceSheet: View {
     @State private var includeWrongChunkSize: Bool = false
     @State private var applyEncryption: Bool = false
     @State private var deleteExternalOriginals: Bool = false
+    @State private var selectedScopeFolderID: String = ""
+    @State private var cloudFolders: [AppModel.CloudFolderChoice] = []
 
     @State private var previewCount: Int = 0
     @State private var previewBytes: Int64 = 0
@@ -1495,8 +1566,9 @@ private struct StorageMaintenanceSheet: View {
             includeLegacyOrNoSHA: includeLegacyOrNoSHA,
             includeWrongChunkSize: includeWrongChunkSize,
             targetChunkSize: model.currentTargetChunkBytes,
-            applyEncryption: operation == .encryptAll ? true : (operation == .decryptAll ? false : applyEncryption),
-            deleteExternalOriginals: includeExternal && deleteExternalOriginals
+            applyEncryption: (operation == .encryptAll || operation == .rotateKey) ? true : (operation == .decryptAll ? false : applyEncryption),
+            deleteExternalOriginals: includeExternal && deleteExternalOriginals,
+            scopeFolderID: (operation != .rotateKey && !selectedScopeFolderID.isEmpty) ? selectedScopeFolderID : nil
         )
     }
 
@@ -1505,6 +1577,7 @@ private struct StorageMaintenanceSheet: View {
         case .encryptAll: return ("lock.doc.fill", .green)
         case .decryptAll: return ("lock.open.fill", .orange)
         case .reformatStorage: return ("wand.and.stars", .purple)
+        case .rotateKey: return ("arrow.triangle.2.circlepath.circle.fill", .purple)
         }
     }
 
@@ -1513,6 +1586,7 @@ private struct StorageMaintenanceSheet: View {
         case .encryptAll: return L10n.tr("maint.sheet.subtitleEncrypt")
         case .decryptAll: return L10n.tr("maint.sheet.subtitleDecrypt")
         case .reformatStorage: return L10n.tr("maint.sheet.subtitleReformat")
+        case .rotateKey: return L10n.tr("maint.sheet.subtitleRotate")
         }
     }
 
@@ -1521,6 +1595,7 @@ private struct StorageMaintenanceSheet: View {
         case .encryptAll: return L10n.tr("maint.sheet.startEncrypt")
         case .decryptAll: return L10n.tr("maint.sheet.startDecrypt")
         case .reformatStorage: return L10n.tr("maint.sheet.startReformat")
+        case .rotateKey: return L10n.tr("maint.sheet.startRotate")
         }
     }
 
@@ -1551,6 +1626,23 @@ private struct StorageMaintenanceSheet: View {
 
             // Scope options
             VStack(alignment: .leading, spacing: 9) {
+                if operation != .rotateKey && !cloudFolders.isEmpty {
+                    HStack(spacing: 10) {
+                        Text(L10n.tr("maint.sheet.scopeLabel"))
+                            .font(.system(size: 12.5, weight: .medium))
+                        Spacer()
+                        Picker("", selection: $selectedScopeFolderID) {
+                            Text(L10n.tr("maint.sheet.scopeAllCloud")).tag("")
+                            ForEach(cloudFolders) { choice in
+                                Text(choice.displayPath).tag(choice.folder.id)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(maxWidth: 260)
+                    }
+                    Divider()
+                }
+
                 if operation == .reformatStorage {
                     Toggle(L10n.tr("maint.sheet.includeLegacy"), isOn: $includeLegacyOrNoSHA)
                         .font(.system(size: 12.5))
@@ -1571,7 +1663,7 @@ private struct StorageMaintenanceSheet: View {
                 Toggle(L10n.tr("maint.sheet.includeVersions"), isOn: $includeVersions)
                     .font(.system(size: 12.5))
 
-                if includeExternal && operation != .decryptAll {
+                if includeExternal && operation != .decryptAll && operation != .rotateKey {
                     VStack(alignment: .leading, spacing: 3) {
                         Toggle(L10n.tr("maint.sheet.deleteExternal"), isOn: $deleteExternalOriginals)
                             .font(.system(size: 12.5))
@@ -1675,12 +1767,13 @@ private struct StorageMaintenanceSheet: View {
                     Task { await model.startMaintenance(operation: operation, options: opts) }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(previewCount == 0 || isCalculating)
+                .disabled((previewCount == 0 && operation != .rotateKey) || isCalculating)
             }
         }
         .padding(22)
         .frame(width: 530)
         .onAppear {
+            cloudFolders = model.listAvailableCloudFolders()
             if operation == .reformatStorage {
                 applyEncryption = model.isE2EEEnabled
                 let audit = model.storageFormatAudit

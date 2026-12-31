@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import FoldedCore
@@ -354,6 +355,144 @@ struct StorageMaintenanceScenarioTests {
             willEncrypt: false
         )
         #expect(batchPeak == oneGB + oneGB + headroom)
+    }
+
+    @Test("FLDM encrypted manifest: AES-256-GCM round-trip, empty-key rejection, cross-chat AAD tamper rejection, dual-key ring")
+    func encryptedManifestFLDM() throws {
+        let chatA: Int64 = -1001111222333
+        let chatB: Int64 = -1009999888777
+        let oldKey = CryptoEngine.generateMasterKey()
+        let newKey = CryptoEngine.generateMasterKey()
+        let wrongKey = CryptoEngine.generateMasterKey()
+
+        let folder = FolderRecord(id: "fld-1", name: "Private Taxes")
+        let file = FileRecord(id: "f-1", name: "tax_return_2026.pdf", size: 2048, chunkSize: 1024 * 1024, storageChatID: chatA, isEncrypted: true)
+        let manifest = FoldedManifestV2(
+            storageChatID: chatA,
+            folders: [folder],
+            files: [file],
+            chunks: [],
+            notes: [],
+            noteAttachments: []
+        )
+
+        let encrypted = try ManifestCodec.encodeEncrypted(manifest, masterKey: oldKey)
+        #expect(ManifestCodec.isEncryptedEnvelope(encrypted) == true)
+        // Sensitive filename MUST NOT appear in plaintext anywhere inside encrypted bytes!
+        #expect(encrypted.range(of: Data("tax_return_2026".utf8)) == nil)
+        #expect(encrypted.range(of: Data("Private Taxes".utf8)) == nil)
+
+        // 1. Empty key ring -> encryptedManifestKeyRequired
+        #expect(throws: ManifestCodecError.encryptedManifestKeyRequired) {
+            _ = try ManifestCodec.decodeAny(encrypted, savedMessagesChatID: chatA, targetStorageChatID: chatA, candidateKeys: [])
+        }
+
+        // 2. Wrong key -> encryptedManifestDecryptionFailed
+        #expect(throws: ManifestCodecError.encryptedManifestDecryptionFailed) {
+            _ = try ManifestCodec.decodeAny(encrypted, savedMessagesChatID: chatA, targetStorageChatID: chatA, candidateKeys: [wrongKey])
+        }
+
+        // 3. Cross-chat AAD replay attack (valid key, wrong chatID) -> BLOCKED!
+        #expect(throws: ManifestCodecError.encryptedManifestDecryptionFailed) {
+            _ = try ManifestCodec.decodeAny(encrypted, savedMessagesChatID: chatB, targetStorageChatID: chatB, candidateKeys: [oldKey])
+        }
+
+        // 4. Tampered ciphertext byte -> BLOCKED!
+        var tampered = encrypted
+        tampered[tampered.count - 1] ^= 0xFF
+        #expect(throws: ManifestCodecError.encryptedManifestDecryptionFailed) {
+            _ = try ManifestCodec.decodeAny(tampered, savedMessagesChatID: chatA, targetStorageChatID: chatA, candidateKeys: [oldKey])
+        }
+
+        // 5. Dual-key ring (`[newKey, oldKey]`) seamlessly decrypts manifest sealed under `oldKey`!
+        let decoded = try ManifestCodec.decodeAny(
+            encrypted,
+            savedMessagesChatID: chatA,
+            targetStorageChatID: chatA,
+            candidateKeys: [newKey, oldKey]
+        )
+        #expect(decoded.manifest.folders.first?.name == "Private Taxes")
+        #expect(decoded.manifest.files.first?.name == "tax_return_2026.pdf")
+    }
+
+    @Test("Dual-key fallback decryption in StreamChunker keeps both old-key and new-key files readable during key rotation")
+    func dualKeyRotationChunkDecryption() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("folded-rot-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let oldKey = CryptoEngine.generateMasterKey()
+        let newKey = CryptoEngine.generateMasterKey()
+        let payload = Data("Top-secret financial ledger 2026".utf8)
+        let plainURL = dir.appendingPathComponent("plain.txt")
+        try payload.write(to: plainURL)
+
+        let plan = StreamChunker.planChunks(totalSize: Int64(payload.count), maxChunkSize: 1024 * 1024)
+        let saltOld = CryptoEngine.generateFileSalt()
+        let saltNew = CryptoEngine.generateFileSalt()
+
+        let chunkOld = try StreamChunker.prepareChunk(
+            sourceURL: plainURL, fileID: "f-old", plan: plan[0], tempDirectory: dir, masterKey: oldKey, fileSalt: saltOld
+        )
+        let chunkNew = try StreamChunker.prepareChunk(
+            sourceURL: plainURL, fileID: "f-new", plan: plan[0], tempDirectory: dir, masterKey: newKey, fileSalt: saltNew
+        )
+
+        // Using active=newKey and fallback=[oldKey], BOTH files decrypt byte-identically!
+        let outOld = dir.appendingPathComponent("out-old.txt")
+        let outNew = dir.appendingPathComponent("out-new.txt")
+        try StreamChunker.reassemble(
+            chunkFiles: [(0, chunkOld.tempFileURL)], destinationURL: outOld,
+            isEncrypted: true, masterKey: newKey, fallbackKeys: [oldKey]
+        )
+        try StreamChunker.reassemble(
+            chunkFiles: [(0, chunkNew.tempFileURL)], destinationURL: outNew,
+            isEncrypted: true, masterKey: newKey, fallbackKeys: [oldKey]
+        )
+
+        #expect(try Data(contentsOf: outOld) == payload)
+        #expect(try Data(contentsOf: outNew) == payload)
+    }
+
+    @Test("Selective folder subtree scope and rotateKey eligibility filter strictly isolate target folders and encrypted files")
+    func selectiveFolderSubtreeAndRotateKeyFilter() {
+        let fDocs = FolderRecord(id: "docs", name: "Docs", parentID: nil)
+        let fTaxes = FolderRecord(id: "taxes", name: "Taxes", parentID: "docs")
+        let fPhotos = FolderRecord(id: "photos", name: "Photos", parentID: nil)
+        let allFolders = [fDocs, fTaxes, fPhotos]
+
+        let subtree = StorageMaintenancePolicy.resolveSubtreeFolderIDs(rootFolderID: "docs", folders: allFolders)
+        #expect(subtree == Set(["docs", "taxes"]))
+        #expect(!subtree.contains("photos"))
+
+        let docFile = FileRecord(id: "f1", name: "a.pdf", size: 100, chunkSize: 1000, folderID: "docs", storageChatID: 1, isEncrypted: false)
+        let taxFile = FileRecord(id: "f2", name: "b.pdf", size: 200, chunkSize: 1000, folderID: "taxes", storageChatID: 1, isEncrypted: false)
+        let photoFile = FileRecord(id: "f3", name: "c.jpg", size: 300, chunkSize: 1000, folderID: "photos", storageChatID: 1, isEncrypted: false)
+        let rootFile = FileRecord(id: "f4", name: "d.txt", size: 400, chunkSize: 1000, folderID: nil, storageChatID: 1, isEncrypted: true)
+
+        let files = [docFile, taxFile, photoFile, rootFile]
+        let counts = ["f1": 1, "f2": 1, "f3": 1, "f4": 1]
+
+        // Selective encrypt of `docs` subtree selects ONLY `f1` (docs) and `f2` (taxes) — NEVER `photos` or `root`!
+        let selectedEnc = StorageMaintenancePolicy.selectEligibleFiles(
+            operation: .encryptAll,
+            options: MaintenanceOptions(scopeFolderID: "docs"),
+            files: files,
+            chunkCounts: counts,
+            allowedFolderIDs: subtree
+        )
+        #expect(Set(selectedEnc.map(\.id)) == Set(["f1", "f2"]))
+
+        // Key rotation selects ONLY encrypted files (`f4`) across the entire vault, ignoring folder scope!
+        let selectedRot = StorageMaintenancePolicy.selectEligibleFiles(
+            operation: .rotateKey,
+            options: MaintenanceOptions(scopeFolderID: "docs"),
+            files: files,
+            chunkCounts: counts,
+            allowedFolderIDs: subtree
+        )
+        #expect(selectedRot.map(\.id) == ["f4"])
     }
 }
 

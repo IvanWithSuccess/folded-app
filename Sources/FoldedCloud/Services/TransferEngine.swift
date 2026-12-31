@@ -580,15 +580,21 @@ public actor TransferEngine {
         )
         broadcast()
 
-        // Always resolve the decryption key from Keychain if needed — even when `encryptionEnabled` was turned OFF
-        // for new uploads, previously encrypted files (`file.isEncrypted == true`) must still decrypt seamlessly!
+        // Always resolve decryption key ring (active + pending rotation + previous) from Keychain
+        // so encrypted files decrypt seamlessly even when E2EE is toggled OFF or during/after key rotation!
+        let vaultKeys = KeychainVault().loadCandidateDecryptionKeys()
         var activeMasterKey = masterKey
         if file.isEncrypted && activeMasterKey == nil {
-            if let loaded = try? KeychainVault().loadMasterKey() {
-                self.masterKey = loaded
-                activeMasterKey = loaded
+            if let first = vaultKeys.first {
+                self.masterKey = first
+                activeMasterKey = first
             }
         }
+        let fallbackKeys: [SymmetricKey] = {
+            guard let primary = activeMasterKey else { return vaultKeys }
+            let primaryFP = KeychainVault.keyFingerprint(primary)
+            return vaultKeys.filter { KeychainVault.keyFingerprint($0) != primaryFP }
+        }()
         if file.isEncrypted && activeMasterKey == nil {
             markFailed(taskID: taskID, message: KeychainVaultError.keyNotFound.localizedDescription)
             throw KeychainVaultError.keyNotFound
@@ -610,6 +616,7 @@ public actor TransferEngine {
                         destinationURL: assembleTarget,
                         isEncrypted: file.isEncrypted,
                         masterKey: activeMasterKey,
+                        fallbackKeys: fallbackKeys,
                         expectedPlainSHA256: file.sha256,
                         tdPriority: tdPriority,
                         fileSize: file.size,
@@ -640,6 +647,7 @@ public actor TransferEngine {
                         destinationURL: assembleTarget,
                         isEncrypted: file.isEncrypted,
                         masterKey: activeMasterKey,
+                        fallbackKeys: fallbackKeys,
                         expectedPlainSHA256: file.sha256
                     )
 
@@ -795,6 +803,7 @@ public actor TransferEngine {
         destinationURL: URL,
         isEncrypted: Bool,
         masterKey: SymmetricKey?,
+        fallbackKeys: [SymmetricKey] = [],
         expectedPlainSHA256: String?,
         tdPriority: Int,
         fileSize: Int64,
@@ -827,9 +836,11 @@ public actor TransferEngine {
 
         for chunk in sorted {
             try Task.checkCancellation()
-            let active = await self.isTaskActive(taskID: taskID)
-            guard active else {
-                throw CancellationError()
+            if !taskID.isEmpty {
+                let active = await self.isTaskActive(taskID: taskID)
+                guard active else {
+                    throw CancellationError()
+                }
             }
 
             let localChunkURL = try await tdlib.downloadDocument(
@@ -841,7 +852,7 @@ public actor TransferEngine {
                 let update = progressBox.update(partIndex: chunk.partIndex, bytes: done, totalBytes: fileSize)
                 let clamped = min(update.aggregate, fileSize)
                 onProgress?(clamped, fileSize)
-                if update.shouldEmitUI {
+                if !taskID.isEmpty && update.shouldEmitUI {
                     Task(priority: .utility) {
                         await self.updateProgress(taskID: taskID, completed: clamped, total: fileSize, startedAt: startedAt)
                     }
@@ -854,7 +865,8 @@ public actor TransferEngine {
                     chunkURL: localChunkURL,
                     into: writer,
                     isEncrypted: isEncrypted,
-                    masterKey: masterKey
+                    masterKey: masterKey,
+                    fallbackKeys: fallbackKeys
                 )
                 await tdlib.deleteDownloadedFile(
                     chatID: chunk.chatID,
@@ -1018,13 +1030,19 @@ public actor TransferEngine {
             }
         }
 
+        let vaultKeys = KeychainVault().loadCandidateDecryptionKeys()
         var activeMasterKey = masterKey
         if file.isEncrypted && activeMasterKey == nil {
-            if let loaded = try? KeychainVault().loadMasterKey() {
-                self.masterKey = loaded
-                activeMasterKey = loaded
+            if let first = vaultKeys.first {
+                self.masterKey = first
+                activeMasterKey = first
             }
         }
+        let fallbackKeys: [SymmetricKey] = {
+            guard let primary = activeMasterKey else { return vaultKeys }
+            let primaryFP = KeychainVault.keyFingerprint(primary)
+            return vaultKeys.filter { KeychainVault.keyFingerprint($0) != primaryFP }
+        }()
         if file.isEncrypted && activeMasterKey == nil {
             throw KeychainVaultError.keyNotFound
         }
@@ -1034,6 +1052,7 @@ public actor TransferEngine {
             destinationURL: destinationURL,
             isEncrypted: file.isEncrypted,
             masterKey: activeMasterKey,
+            fallbackKeys: fallbackKeys,
             expectedPlainSHA256: file.sha256,
             tdPriority: TransferPriority.background.rawValue,
             fileSize: file.size,

@@ -66,6 +66,8 @@ public final class AppModel {
     public var availableChannels: [TelegramChannelInfo] = []
     public var storageHubHealth: StorageHubHealth = .unknown
     public var isE2EEEnabled: Bool = false
+    public var isManifestEncryptionEnabled: Bool = false
+    public var manifestRequiresRecoveryKey: Bool = false
     public var lastGeneratedRecoveryKey: String?
 
     // Preferences, Help & Updates
@@ -471,16 +473,33 @@ public final class AppModel {
         // so previously encrypted files continue to decrypt seamlessly!
         let activeKey = try? keychain.loadMasterKey()
 
-        await manifestSync.setStorageChatID(chatID) { [weak self] in
-            await MainActor.run {
-                self?.reloadDaemonState()
-                self?.prefetchCloudThumbnails()
+        await manifestSync.setStorageChatID(
+            chatID,
+            encryptManifest: isManifestEncryptionEnabled,
+            onFilesUpdated: { [weak self] in
+                await MainActor.run {
+                    self?.reloadDaemonState()
+                    self?.prefetchCloudThumbnails()
+                }
+                if let self {
+                    await self.mirrorEngine.pullCloudUpdatesForAllTwoWayMirrors()
+                    await MainActor.run { self.reloadMirrors() }
+                }
+            },
+            onEncryptedManifestKeyRequired: { [weak self] in
+                await MainActor.run {
+                    self?.manifestRequiresRecoveryKey = true
+                }
+            },
+            onManifestDecryptionState: { [weak self] keyRequired, wasEncrypted in
+                await MainActor.run {
+                    self?.manifestRequiresRecoveryKey = keyRequired
+                    if wasEncrypted {
+                        self?.isManifestEncryptionEnabled = true
+                    }
+                }
             }
-            if let self {
-                await self.mirrorEngine.pullCloudUpdatesForAllTwoWayMirrors()
-                await MainActor.run { self.reloadMirrors() }
-            }
-        }
+        )
         await transferEngine.configure(
             storageChatID: chatID,
             isPremium: isPremium,
@@ -558,13 +577,18 @@ public final class AppModel {
                 await self.mirrorEngine.startAll()
                 await MainActor.run { self.reloadMirrors() }
             },
-            onMaintenanceCompleted: { [weak self] completedJob in
+            onMaintenanceCompleted: { [weak self] completedJob, rotatedNewRecoveryKey in
                 await MainActor.run {
                     guard let self else { return }
                     self.reloadDaemonState()
                     self.refreshStorageFormatAudit(checkRemoteLegacyV1: false)
+                    if let rotatedNewRecoveryKey {
+                        self.lastGeneratedRecoveryKey = rotatedNewRecoveryKey
+                    }
                     let msg: String
-                    if completedJob.failedFiles > 0 || completedJob.skippedFiles > 0 {
+                    if completedJob.operation == .rotateKey {
+                        msg = L10n.tr("maint.banner.keyRotated", Int64(completedJob.completedFiles))
+                    } else if completedJob.failedFiles > 0 || completedJob.skippedFiles > 0 {
                         msg = L10n.tr(
                             "maint.banner.doneWithNotes",
                             Int64(completedJob.completedFiles),
@@ -675,6 +699,7 @@ public final class AppModel {
         mirrorCloudDisplayNames = [:]
         maintenanceSnapshot = nil
         storageFormatAudit = .empty
+        manifestRequiresRecoveryKey = false
         daemonReloadTask?.cancel()
         daemonReloadTask = nil
         transfers = []
@@ -740,6 +765,11 @@ public final class AppModel {
         try? database.setSetting(key: "e2ee_enabled", value: "1")
         Task {
             await transferEngine.updateEncryption(enabled: true, masterKey: key)
+            if self.storageChatID != 0 {
+                _ = try? await self.manifestSync.pullManifest(force: true)
+                self.reloadDaemonState()
+                self.refreshStorageFormatAudit(checkRemoteLegacyV1: false)
+            }
         }
         showBanner(L10n.tr("banner.keyImported"))
     }
@@ -1028,18 +1058,29 @@ public final class AppModel {
         let cachedBytes = self.storageStats.cachedBytes
         let willEncrypt: Bool = {
             switch operation {
-            case .encryptAll: return true
+            case .encryptAll, .rotateKey: return true
             case .decryptAll: return false
             case .reformatStorage: return options.applyEncryption
             }
         }()
         return await Task.detached(priority: .utility) {
             let (files, chunkCounts) = (try? db.fetchStorageAuditInputs(storageChatID: chatID)) ?? ([], [:])
+            let allowedFolders: Set<String>?
+            if operation != .rotateKey, let rootFolderID = options.scopeFolderID, !rootFolderID.isEmpty {
+                let allFolders = (try? db.fetchAllActiveFolders()) ?? []
+                allowedFolders = StorageMaintenancePolicy.resolveSubtreeFolderIDs(
+                    rootFolderID: rootFolderID,
+                    folders: allFolders
+                )
+            } else {
+                allowedFolders = nil
+            }
             let eligible = StorageMaintenancePolicy.selectEligibleFiles(
                 operation: operation,
                 options: options,
                 files: files,
-                chunkCounts: chunkCounts
+                chunkCounts: chunkCounts,
+                allowedFolderIDs: allowedFolders
             )
             let bytes = eligible.reduce(Int64(0)) { $0 + $1.size }
             let peak = DiskSpaceGuard.maxMaintenanceBatchPeakBytes(
@@ -1054,6 +1095,43 @@ public final class AppModel {
 
     public func startMaintenance(operation: MaintenanceOperation, options: MaintenanceOptions) async {
         guard storageChatID != 0 else { return }
+
+        // Special handling for Master Key Rotation
+        if operation == .rotateKey {
+            guard keychain.hasMasterKey() else {
+                showBanner(L10n.tr("maint.err.noKeyForDecrypt"), isError: true)
+                return
+            }
+            let preview = await previewMaintenanceSelection(operation: .rotateKey, options: options)
+            if preview.files.isEmpty {
+                // Zero encrypted files -> instant zero-network key rotation!
+                do {
+                    let newKey = CryptoEngine.generateMasterKey()
+                    try keychain.savePendingRotationKey(newKey)
+                    let promoted = try keychain.promotePendingRotationKeyToActive()
+                    await transferEngine.updateEncryption(enabled: isE2EEEnabled, masterKey: promoted)
+                    if isManifestEncryptionEnabled {
+                        try? await manifestSync.pushManifestNow()
+                    }
+                    lastGeneratedRecoveryKey = KeychainVault.exportRecoveryKey(promoted)
+                    showBanner(L10n.tr("maint.banner.keyRotatedInstant"))
+                } catch {
+                    showBanner(error.localizedDescription, isError: true)
+                }
+                return
+            }
+            // Stage a fresh pending rotation key BEFORE touching any file (leaving active master key intact!)
+            do {
+                if keychain.loadPendingRotationKey() == nil {
+                    let newKey = CryptoEngine.generateMasterKey()
+                    try keychain.savePendingRotationKey(newKey)
+                }
+                try await maintenanceEngine.startJob(operation: .rotateKey, options: options, files: preview.files)
+            } catch {
+                showBanner(error.localizedDescription, isError: true)
+            }
+            return
+        }
 
         // Ensure master key exists for operations that encrypt or decrypt
         let needsKey = (operation == .encryptAll || operation == .decryptAll || (operation == .reformatStorage && options.applyEncryption))
@@ -1080,6 +1158,34 @@ public final class AppModel {
             try await maintenanceEngine.startJob(operation: operation, options: options, files: preview.files)
         } catch {
             showBanner(error.localizedDescription, isError: true)
+        }
+    }
+
+    public func setManifestEncryptionEnabled(_ enabled: Bool) async {
+        if enabled {
+            if !keychain.hasMasterKey() {
+                do {
+                    try setupE2EEKey()
+                } catch {
+                    showBanner(error.localizedDescription, isError: true)
+                    return
+                }
+            }
+            isManifestEncryptionEnabled = true
+            try? database.setSetting(key: "encrypt_manifest", value: "1")
+            await manifestSync.setEncryptManifest(true)
+            if storageChatID != 0 {
+                try? await manifestSync.pushManifestNow()
+            }
+            showBanner(L10n.tr("maint.banner.manifestEncEnabled"))
+        } else {
+            isManifestEncryptionEnabled = false
+            try? database.setSetting(key: "encrypt_manifest", value: "0")
+            await manifestSync.setEncryptManifest(false)
+            if storageChatID != 0 {
+                try? await manifestSync.pushManifestNow()
+            }
+            showBanner(L10n.tr("maint.banner.manifestEncDisabled"))
         }
     }
 
@@ -1409,6 +1515,9 @@ public final class AppModel {
         }
         if let v = try? database.getSetting(key: "e2ee_enabled") {
             isE2EEEnabled = (v == "1")
+        }
+        if let v = try? database.getSetting(key: "encrypt_manifest") {
+            isManifestEncryptionEnabled = (v == "1")
         }
         if let v = try? database.getSetting(key: "auto_check_updates") {
             autoCheckUpdates = (v != "0")

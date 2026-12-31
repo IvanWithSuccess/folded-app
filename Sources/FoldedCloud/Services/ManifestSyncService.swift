@@ -16,12 +16,15 @@ public actor ManifestSyncService {
     private let paths: AppPaths
 
     private var storageChatID: Int64 = 0
+    private var encryptManifest: Bool = false
     private var debounceTask: Task<Void, Never>?
     private var remoteRefreshTask: Task<Void, Never>?
     private var crawlerTask: Task<Void, Never>?
     private var isSyncing: Bool = false
     private var hasPendingPush: Bool = false
     private var onFilesUpdated: (@Sendable () async -> Void)?
+    private var onEncryptedManifestKeyRequired: (@Sendable () async -> Void)?
+    private var onManifestDecryptionState: (@Sendable (Bool, Bool) async -> Void)?
 
     public init(
         database: DatabaseManager,
@@ -35,12 +38,29 @@ public actor ManifestSyncService {
         self.paths = paths
     }
 
-    public func setStorageChatID(_ chatID: Int64, onFilesUpdated: (@Sendable () async -> Void)? = nil) {
+    public func setStorageChatID(
+        _ chatID: Int64,
+        encryptManifest: Bool = false,
+        onFilesUpdated: (@Sendable () async -> Void)? = nil,
+        onEncryptedManifestKeyRequired: (@Sendable () async -> Void)? = nil,
+        onManifestDecryptionState: (@Sendable (Bool, Bool) async -> Void)? = nil
+    ) {
         self.storageChatID = chatID
+        self.encryptManifest = encryptManifest
         if let onFilesUpdated {
             self.onFilesUpdated = onFilesUpdated
         }
+        if let onEncryptedManifestKeyRequired {
+            self.onEncryptedManifestKeyRequired = onEncryptedManifestKeyRequired
+        }
+        if let onManifestDecryptionState {
+            self.onManifestDecryptionState = onManifestDecryptionState
+        }
         try? database.setSyncState(key: "storage_chat_id", value: String(chatID))
+    }
+
+    public func setEncryptManifest(_ enabled: Bool) {
+        self.encryptManifest = enabled
     }
 
     /// Debounced real-time sync triggered whenever Telegram delivers an incoming message in the active
@@ -107,12 +127,14 @@ public actor ManifestSyncService {
                     remoteFileID: newestRemote.remoteFileID,
                     priority: 24
                 ) {
+                    let candidateKeys = KeychainVault().loadCandidateDecryptionKeys()
                     let mergedChanges = (try? await Task.detached(priority: .utility) { () -> Int in
                         let data = try Data(contentsOf: localURL)
                         let decoded = try ManifestCodec.decodeAny(
                             data,
                             savedMessagesChatID: savedChatID,
-                            targetStorageChatID: targetChat
+                            targetStorageChatID: targetChat,
+                            candidateKeys: candidateKeys
                         )
                         let m = decoded.manifest
                         return try db.importManifestSnapshot(
@@ -135,7 +157,12 @@ public actor ManifestSyncService {
             }
         }
 
-        let manifestURL = paths.rootDirectory.appendingPathComponent(FoldedManifestV2.fileName)
+        let shouldEncrypt = self.encryptManifest
+        let activeMasterKey: SymmetricKey? = shouldEncrypt ? (try? KeychainVault().loadMasterKey()) : nil
+        let effectiveEncrypt = shouldEncrypt && (activeMasterKey != nil)
+        let manifestURL = paths.rootDirectory.appendingPathComponent(
+            effectiveEncrypt ? FoldedManifestV2.encryptedFileName : FoldedManifestV2.fileName
+        )
         let manifestUpdatedAt = try await Task.detached(priority: .utility) {
             let snap = try db.exportFullSnapshot(storageChatID: targetChat)
             let tombstones = try db.listTombstones(storageChatID: targetChat)
@@ -148,16 +175,24 @@ public actor ManifestSyncService {
                 noteAttachments: snap.attachments,
                 tombstones: tombstones
             )
-            let compressed = try ManifestCodec.encodeCompressed(manifest)
+            let payload: Data
+            if effectiveEncrypt, let key = activeMasterKey {
+                payload = try ManifestCodec.encodeEncrypted(manifest, masterKey: key)
+            } else {
+                payload = try ManifestCodec.encodeCompressed(manifest)
+            }
             // Store manifest persistently (atomic overwrite) so TDLib can safely finish/retry uploads across restarts
-            try compressed.write(to: manifestURL, options: .atomic)
+            try payload.write(to: manifestURL, options: .atomic)
             return manifest.updatedAt
         }.value
 
+        let caption = effectiveEncrypt
+            ? "\(FoldedManifestV2.hashtag) encrypted=1 updated=\(manifestUpdatedAt)"
+            : "\(FoldedManifestV2.hashtag) updated=\(manifestUpdatedAt)"
         let uploaded = try await tdlib.uploadDocument(
             chatID: storageChatID,
             localURL: manifestURL,
-            caption: "\(FoldedManifestV2.hashtag) updated=\(manifestUpdatedAt)"
+            caption: caption
         )
         try database.setSyncState(key: "manifest_message_id", value: String(uploaded.messageID))
         try database.setSyncState(key: "last_manifest_push", value: String(manifestUpdatedAt))
@@ -224,12 +259,15 @@ public actor ManifestSyncService {
                 )
                 let db = self.database
                 let targetChat = self.storageChatID
-                let (manifestUpdatedAt, hasForeignEntries, changedCount) = try await Task.detached(priority: .utility) { () throws -> (Int64, Bool, Int) in
+                let candidateKeys = KeychainVault().loadCandidateDecryptionKeys()
+                let (manifestUpdatedAt, hasForeignEntries, changedCount, wasEncryptedEnvelope) = try await Task.detached(priority: .utility) { () throws -> (Int64, Bool, Int, Bool) in
                     let data = try Data(contentsOf: localURL)
+                    let isEnc = ManifestCodec.isEncryptedEnvelope(data)
                     let decoded = try ManifestCodec.decodeAny(
                         data,
                         savedMessagesChatID: savedChatID,
-                        targetStorageChatID: targetChat
+                        targetStorageChatID: targetChat,
+                        candidateKeys: candidateKeys
                     )
                     let manifest = decoded.manifest
                     let hasForeign = manifest.files.contains { $0.storageChatID != targetChat }
@@ -243,10 +281,17 @@ public actor ManifestSyncService {
                         tombstones: manifest.tombstones,
                         expectedStorageChatID: targetChat
                     )
-                    return (manifest.updatedAt, hasForeign, changed)
+                    return (manifest.updatedAt, hasForeign, changed, isEnc)
                 }.value
 
                 foundAnyV2Manifest = true
+                if wasEncryptedEnvelope && !self.encryptManifest {
+                    self.encryptManifest = true
+                    try? database.setSetting(key: "encrypt_manifest", value: "1")
+                }
+                if let onManifestDecryptionState {
+                    await onManifestDecryptionState(false, wasEncryptedEnvelope)
+                }
                 if hasForeignEntries {
                     needsRemoteSelfHeal = true
                 }
@@ -255,6 +300,14 @@ public actor ManifestSyncService {
                 if changedCount > 0 {
                     importedAny = true
                 }
+                break
+            } catch ManifestCodecError.encryptedManifestKeyRequired,
+                    ManifestCodecError.encryptedManifestDecryptionFailed {
+                foundAnyV2Manifest = true
+                if let onEncryptedManifestKeyRequired {
+                    await onEncryptedManifestKeyRequired()
+                }
+                // Stop here — do NOT fall back to an older plaintext manifest over a newer encrypted manifest!
                 break
             } catch {
                 continue
@@ -521,7 +574,7 @@ public actor CloudMaintenanceEngine {
     private var onProgressChanged: (@Sendable (MaintenanceProgressSnapshot?) async -> Void)?
     private var onPauseMirrors: (@Sendable () async -> Void)?
     private var onResumeMirrors: (@Sendable () async -> Void)?
-    private var onMaintenanceCompleted: (@Sendable (MaintenanceJobRecord) async -> Void)?
+    private var onMaintenanceCompleted: (@Sendable (MaintenanceJobRecord, String?) async -> Void)?
 
     private var pathMonitor: NWPathMonitor?
     private var isNetworkReachable: Bool = true
@@ -550,7 +603,7 @@ public actor CloudMaintenanceEngine {
         onProgressChanged: @escaping @Sendable (MaintenanceProgressSnapshot?) async -> Void,
         onPauseMirrors: @escaping @Sendable () async -> Void,
         onResumeMirrors: @escaping @Sendable () async -> Void,
-        onMaintenanceCompleted: @escaping @Sendable (MaintenanceJobRecord) async -> Void
+        onMaintenanceCompleted: @escaping @Sendable (MaintenanceJobRecord, String?) async -> Void
     ) {
         self.storageChatID = storageChatID
         self.onProgressChanged = onProgressChanged
@@ -691,6 +744,15 @@ public actor CloudMaintenanceEngine {
 
         if let job = try? database.fetchActiveMaintenanceJob() {
             try? database.resetInProgressMaintenanceItems(jobID: job.id)
+            // If cancelling mid-key-rotation after some files were already re-encrypted under the staged key,
+            // preserve that staged key in `previous` so those already-rotated files remain 100% readable!
+            if job.operation == .rotateKey {
+                let vault = KeychainVault()
+                if job.completedFiles > 0, let staged = vault.loadPendingRotationKey() {
+                    try? vault.savePreviousMasterKey(staged)
+                }
+                vault.deletePendingRotationKey()
+            }
             // Always commit manifest for work ALREADY completed so zero finished files are lost!
             await flushPendingDeletesWithManifest(job: job)
             try? database.deleteMaintenanceJob(jobID: job.id)
@@ -786,7 +848,19 @@ public actor CloudMaintenanceEngine {
             }
 
             guard let item = try? database.claimNextPendingMaintenanceItem(jobID: jobID) else {
-                // All items processed! Flush final manifest v2 & safe deferred old-chunk cleanup.
+                // All items processed! For key rotation, promote staged key BEFORE final manifest push
+                // so an encrypted manifest (`FLDM`) is immediately re-sealed with the brand-new active key!
+                var rotatedRecoveryKey: String? = nil
+                if job.operation == .rotateKey {
+                    let vault = KeychainVault()
+                    if let newActiveKey = try? vault.promotePendingRotationKeyToActive() {
+                        let encEnabled = ((try? database.getSetting(key: "e2ee_enabled")) == "1")
+                        await transferEngine.updateEncryption(enabled: encEnabled, masterKey: newActiveKey)
+                        rotatedRecoveryKey = KeychainVault.exportRecoveryKey(newActiveKey)
+                    }
+                }
+
+                // Flush final manifest v2 & safe deferred old-chunk cleanup.
                 var doneJob = job
                 await emitSnapshot(MaintenanceProgressSnapshot(
                     job: doneJob,
@@ -807,7 +881,7 @@ public actor CloudMaintenanceEngine {
                 await emitSnapshot(nil)
                 await registrar.signalChanges()
                 if let onResumeMirrors { await onResumeMirrors() }
-                if let onMaintenanceCompleted { await onMaintenanceCompleted(doneJob) }
+                if let onMaintenanceCompleted { await onMaintenanceCompleted(doneJob, rotatedRecoveryKey) }
                 return
             }
 
@@ -978,6 +1052,8 @@ public actor CloudMaintenanceEngine {
             if file.isEncrypted { return (.skipped, nil) }
         case .decryptAll:
             if !file.isEncrypted { return (.skipped, nil) }
+        case .rotateKey:
+            if !file.isEncrypted { return (.skipped, nil) }
         case .reformatStorage:
             break
         }
@@ -1014,12 +1090,19 @@ public actor CloudMaintenanceEngine {
 
         let targetEncrypt: Bool
         switch job.operation {
-        case .encryptAll: targetEncrypt = true
+        case .encryptAll, .rotateKey: targetEncrypt = true
         case .decryptAll: targetEncrypt = false
         case .reformatStorage: targetEncrypt = job.options.applyEncryption
         }
 
-        let activeKey: SymmetricKey? = targetEncrypt ? (try? KeychainVault().loadMasterKey()) : nil
+        let activeKey: SymmetricKey?
+        if job.operation == .rotateKey {
+            activeKey = KeychainVault().loadPendingRotationKey()
+        } else if targetEncrypt {
+            activeKey = try? KeychainVault().loadMasterKey()
+        } else {
+            activeKey = nil
+        }
         if targetEncrypt && activeKey == nil {
             throw KeychainVaultError.keyNotFound
         }

@@ -2244,6 +2244,15 @@ public final class DatabaseManager: Sendable {
         }
     }
 
+    public func fetchAllActiveFolders() throws -> [FolderRecord] {
+        try dbPool.read { db in
+            try FolderRecord.fetchAll(
+                db,
+                sql: "SELECT * FROM folders WHERE deleted_at IS NULL ORDER BY name ASC"
+            )
+        }
+    }
+
     public func countChunkReferences(chatID: Int64, messageID: Int64) throws -> Int {
         try dbPool.read { db in
             try Int.fetchOne(

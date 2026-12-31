@@ -151,11 +151,13 @@ public enum StreamChunker {
     }
 
     /// Reassembles ordered chunk files into `destinationURL` (decrypting on-the-fly if `isEncrypted == true`).
+    /// Supports dual-key ring fallback (`fallbackKeys`) so files remain 100% readable during and after key rotation.
     public static func reassemble(
         chunkFiles: [(partIndex: Int, url: URL)],
         destinationURL: URL,
         isEncrypted: Bool,
         masterKey: SymmetricKey?,
+        fallbackKeys: [SymmetricKey] = [],
         expectedPlainSHA256: String? = nil
     ) throws {
         let sorted = chunkFiles.sorted { $0.partIndex < $1.partIndex }
@@ -174,22 +176,13 @@ public enum StreamChunker {
         defer { try? writer.close() }
 
         for item in sorted {
-            if isEncrypted {
-                guard let masterKey else {
-                    throw CryptoEngineError.authenticationFailed
-                }
-                _ = try CryptoEngine.decryptChunkFile(
-                    encryptedURL: item.url,
-                    into: writer,
-                    masterKey: masterKey
-                )
-            } else {
-                let reader = try FileHandle(forReadingFrom: item.url)
-                defer { try? reader.close() }
-                while let data = try reader.read(upToCount: ChunkConstants.ioBufferSize), !data.isEmpty {
-                    try writer.write(contentsOf: data)
-                }
-            }
+            try appendChunk(
+                chunkURL: item.url,
+                into: writer,
+                isEncrypted: isEncrypted,
+                masterKey: masterKey,
+                fallbackKeys: fallbackKeys
+            )
         }
 
         try writer.synchronize()
@@ -203,22 +196,42 @@ public enum StreamChunker {
     }
 
     /// Appends a single ordered chunk into an already-open destination `FileHandle` (decrypting on-the-fly if needed).
-    /// Enables low-disk-footprint sequential streaming reassembly where each chunk can be deleted right after appending.
+    /// Tries `masterKey` first, then each key in `fallbackKeys` (rolling back `writer` offset on auth failure)
+    /// so files encrypted under a previous or staged rotation key open seamlessly.
     public static func appendChunk(
         chunkURL: URL,
         into writer: FileHandle,
         isEncrypted: Bool,
-        masterKey: SymmetricKey?
+        masterKey: SymmetricKey?,
+        fallbackKeys: [SymmetricKey] = []
     ) throws {
         if isEncrypted {
-            guard let masterKey else {
+            var candidates: [SymmetricKey] = []
+            if let masterKey { candidates.append(masterKey) }
+            candidates.append(contentsOf: fallbackKeys)
+            guard !candidates.isEmpty else {
                 throw CryptoEngineError.authenticationFailed
             }
-            _ = try CryptoEngine.decryptChunkFile(
-                encryptedURL: chunkURL,
-                into: writer,
-                masterKey: masterKey
-            )
+
+            let startOffset = try writer.offset()
+            var lastError: Error = CryptoEngineError.authenticationFailed
+            for key in candidates {
+                do {
+                    try writer.truncate(atOffset: startOffset)
+                    try writer.seek(toOffset: startOffset)
+                    _ = try CryptoEngine.decryptChunkFile(
+                        encryptedURL: chunkURL,
+                        into: writer,
+                        masterKey: key
+                    )
+                    return
+                } catch CryptoEngineError.authenticationFailed {
+                    lastError = CryptoEngineError.authenticationFailed
+                    continue
+                }
+            }
+            try? writer.truncate(atOffset: startOffset)
+            throw lastError
         } else {
             let reader = try FileHandle(forReadingFrom: chunkURL)
             defer { try? reader.close() }

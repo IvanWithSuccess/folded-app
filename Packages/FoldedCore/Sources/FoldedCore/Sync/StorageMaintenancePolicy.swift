@@ -19,6 +19,7 @@ public enum MaintenanceOperation: String, Codable, Sendable, Equatable, CaseIter
     case encryptAll
     case decryptAll
     case reformatStorage
+    case rotateKey
 }
 
 public enum MaintenanceJobStatus: String, Codable, Sendable, Equatable {
@@ -46,6 +47,7 @@ public struct MaintenanceOptions: Codable, Sendable, Equatable {
     public var targetChunkSize: Int64
     public var applyEncryption: Bool
     public var deleteExternalOriginals: Bool
+    public var scopeFolderID: String?
 
     public init(
         includeVersions: Bool = true,
@@ -54,7 +56,8 @@ public struct MaintenanceOptions: Codable, Sendable, Equatable {
         includeWrongChunkSize: Bool = false,
         targetChunkSize: Int64 = ChunkConstants.standardMaxChunkBytes,
         applyEncryption: Bool = false,
-        deleteExternalOriginals: Bool = false
+        deleteExternalOriginals: Bool = false,
+        scopeFolderID: String? = nil
     ) {
         self.includeVersions = includeVersions
         self.includeExternal = includeExternal
@@ -63,6 +66,19 @@ public struct MaintenanceOptions: Codable, Sendable, Equatable {
         self.targetChunkSize = max(1, targetChunkSize)
         self.applyEncryption = applyEncryption
         self.deleteExternalOriginals = deleteExternalOriginals
+        self.scopeFolderID = scopeFolderID
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.includeVersions = try c.decodeIfPresent(Bool.self, forKey: .includeVersions) ?? true
+        self.includeExternal = try c.decodeIfPresent(Bool.self, forKey: .includeExternal) ?? false
+        self.includeLegacyOrNoSHA = try c.decodeIfPresent(Bool.self, forKey: .includeLegacyOrNoSHA) ?? true
+        self.includeWrongChunkSize = try c.decodeIfPresent(Bool.self, forKey: .includeWrongChunkSize) ?? false
+        self.targetChunkSize = max(1, try c.decodeIfPresent(Int64.self, forKey: .targetChunkSize) ?? ChunkConstants.standardMaxChunkBytes)
+        self.applyEncryption = try c.decodeIfPresent(Bool.self, forKey: .applyEncryption) ?? false
+        self.deleteExternalOriginals = try c.decodeIfPresent(Bool.self, forKey: .deleteExternalOriginals) ?? false
+        self.scopeFolderID = try c.decodeIfPresent(String.self, forKey: .scopeFolderID)
     }
 }
 
@@ -351,25 +367,51 @@ public enum StorageMaintenancePolicy {
         return result
     }
 
+    /// Cycle-safe recursive subtree resolver for selective folder encryption, decryption, and reformatting.
+    public static func resolveSubtreeFolderIDs(rootFolderID: String, folders: [FolderRecord]) -> Set<String> {
+        var childrenByParent: [String: [String]] = [:]
+        for f in folders where f.deletedAt == nil {
+            if let parent = f.parentID {
+                childrenByParent[parent, default: []].append(f.id)
+            }
+        }
+        var visited = Set<String>([rootFolderID])
+        var queue = [rootFolderID]
+        while let current = queue.first {
+            queue.removeFirst()
+            for child in childrenByParent[current] ?? [] {
+                if visited.insert(child).inserted {
+                    queue.append(child)
+                }
+            }
+        }
+        return visited
+    }
+
     /// Selects the exact deterministic list of files to process for a maintenance job.
-    /// Current versions are processed first, smallest-to-largest or newest-first, followed by
-    /// historical versions if `options.includeVersions == true`.
+    /// Current versions are processed first, smallest-to-largest, followed by historical versions
+    /// if `options.includeVersions == true`. When `allowedFolderIDs` is non-nil (and operation != `.rotateKey`),
+    /// restricts processing strictly to files inside the chosen folder subtree.
     public static func selectEligibleFiles(
         operation: MaintenanceOperation,
         options: MaintenanceOptions,
         files: [FileRecord],
-        chunkCounts: [String: Int]
+        chunkCounts: [String: Int],
+        allowedFolderIDs: Set<String>? = nil
     ) -> [FileRecord] {
         let filtered = files.filter { file in
             // Never process files sitting in Trash
             if file.deletedAt != nil { return false }
-            // Must have at least 1 chunk in Telegram (or non-empty file)
+            // Must have at least 1 chunk in Telegram
             let chunks = chunkCounts[file.id] ?? 0
             if chunks <= 0 { return false }
             if !file.isCurrentVersion && !options.includeVersions {
                 return false
             }
-            if file.isExternal && !options.includeExternal {
+            if operation != .rotateKey, let allowed = allowedFolderIDs {
+                guard let fid = file.folderID, allowed.contains(fid) else { return false }
+            }
+            if file.isExternal && !options.includeExternal && operation != .rotateKey {
                 return false
             }
 
@@ -377,6 +419,9 @@ public enum StorageMaintenancePolicy {
             case .encryptAll:
                 return !file.isEncrypted
             case .decryptAll:
+                return file.isEncrypted
+            case .rotateKey:
+                // Key rotation re-encrypts ALL encrypted files under the new staged master key
                 return file.isEncrypted
             case .reformatStorage:
                 let legacyMatch = options.includeLegacyOrNoSHA && isLegacyOrMissingSHA(file)

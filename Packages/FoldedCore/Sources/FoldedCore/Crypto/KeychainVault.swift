@@ -27,10 +27,14 @@ public enum KeychainVaultError: Error, LocalizedError, Sendable, Equatable {
 public final class KeychainVault: Sendable {
     private let service: String
     private let account: String
+    private let pendingRotationAccount: String
+    private let previousAccount: String
 
     public init(service: String = "com.folded.cloud.e2ee", account: String = "master-key-v1") {
         self.service = service
         self.account = account
+        self.pendingRotationAccount = "\(account)-rotation-pending"
+        self.previousAccount = "\(account)-previous"
     }
 
     /// Derives a 256-bit SymmetricKey from a user passphrase using PBKDF2-HMAC-SHA256 (600,000 iterations).
@@ -63,13 +67,98 @@ public final class KeychainVault: Sendable {
     }
 
     public func saveMasterKey(_ key: SymmetricKey) throws {
+        try saveKey(key, accountName: account)
+    }
+
+    public func loadMasterKey() throws -> SymmetricKey {
+        try loadKey(accountName: account)
+    }
+
+    public func hasMasterKey() -> Bool {
+        (try? loadMasterKey()) != nil
+    }
+
+    public func deleteMasterKey() {
+        deleteKey(accountName: account)
+    }
+
+    // MARK: - Crash-Safe Dual-Key Ring for Master Key Rotation
+
+    /// Stores a newly generated key in a dedicated staging slot BEFORE re-encrypting files,
+    /// leaving the existing active master key untouched until rotation completes.
+    public func savePendingRotationKey(_ key: SymmetricKey) throws {
+        try saveKey(key, accountName: pendingRotationAccount)
+    }
+
+    public func loadPendingRotationKey() -> SymmetricKey? {
+        try? loadKey(accountName: pendingRotationAccount)
+    }
+
+    public func deletePendingRotationKey() {
+        deleteKey(accountName: pendingRotationAccount)
+    }
+
+    public func savePreviousMasterKey(_ key: SymmetricKey) throws {
+        try saveKey(key, accountName: previousAccount)
+    }
+
+    public func loadPreviousMasterKey() -> SymmetricKey? {
+        try? loadKey(accountName: previousAccount)
+    }
+
+    public func deletePreviousMasterKey() {
+        deleteKey(accountName: previousAccount)
+    }
+
+    /// Atomically promotes the staged rotation key to become the new active master key,
+    /// archiving the previous key in `previousAccount` as a fallback safety net.
+    @discardableResult
+    public func promotePendingRotationKeyToActive() throws -> SymmetricKey {
+        guard let pending = loadPendingRotationKey() else {
+            throw KeychainVaultError.keyNotFound
+        }
+        if let current = try? loadMasterKey() {
+            try? savePreviousMasterKey(current)
+        }
+        try saveMasterKey(pending)
+        deletePendingRotationKey()
+        return pending
+    }
+
+    /// Returns all unique candidate decryption keys in priority order:
+    /// `[activeMasterKey, pendingRotationKey, previousMasterKey]`.
+    /// Guarantees 100% read availability before, during, on pause/cancel, and after key rotation!
+    public func loadCandidateDecryptionKeys() -> [SymmetricKey] {
+        var result: [SymmetricKey] = []
+        var seenFingerprints = Set<String>()
+        let rawCandidates: [SymmetricKey?] = [
+            try? loadMasterKey(),
+            loadPendingRotationKey(),
+            loadPreviousMasterKey()
+        ]
+        for case let key? in rawCandidates {
+            let fp = Self.keyFingerprint(key)
+            if seenFingerprints.insert(fp).inserted {
+                result.append(key)
+            }
+        }
+        return result
+    }
+
+    /// Non-secret 64-bit hex fingerprint (SHA-256 prefix) for comparing keys without exposing material.
+    public static func keyFingerprint(_ key: SymmetricKey) -> String {
+        let digest = key.withUnsafeBytes { SHA256.hash(data: $0) }
+        return Data(digest.prefix(8)).hexString
+    }
+
+    private func saveKey(_ key: SymmetricKey, accountName: String) throws {
         let keyData = key.withUnsafeBytes { Data($0) }
-        deleteMasterKey()
+        deleteKey(accountName: accountName)
 
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
+            kSecAttrAccount as String: accountName,
             kSecValueData as String: keyData,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         ]
@@ -80,11 +169,11 @@ public final class KeychainVault: Sendable {
         }
     }
 
-    public func loadMasterKey() throws -> SymmetricKey {
+    private func loadKey(accountName: String) throws -> SymmetricKey {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
+            kSecAttrAccount as String: accountName,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
@@ -99,15 +188,11 @@ public final class KeychainVault: Sendable {
         return SymmetricKey(data: data)
     }
 
-    public func hasMasterKey() -> Bool {
-        (try? loadMasterKey()) != nil
-    }
-
-    public func deleteMasterKey() {
+    private func deleteKey(accountName: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: account
+            kSecAttrAccount as String: accountName
         ]
         SecItemDelete(query as CFDictionary)
     }

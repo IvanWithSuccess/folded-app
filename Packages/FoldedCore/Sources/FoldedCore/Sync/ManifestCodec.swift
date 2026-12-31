@@ -1,4 +1,5 @@
 import Compression
+import CryptoKit
 import Foundation
 
 // MARK: - Current Manifest Format (v2)
@@ -7,6 +8,7 @@ public struct FoldedManifestV2: Codable, Sendable, Equatable {
     public static let currentVersion = 2
     public static let hashtag = "#folded_manifest_v2"
     public static let fileName = "folded_manifest_v2.json.zlib"
+    public static let encryptedFileName = "folded_manifest_v2.json.zlib.enc"
 
     public let version: Int
     public let updatedAt: Int64
@@ -479,6 +481,8 @@ public enum ManifestCodecError: Error, LocalizedError, Sendable, Equatable {
     case compressionFailed
     case decompressionFailed
     case manifestTooLarge(limitBytes: Int)
+    case encryptedManifestKeyRequired
+    case encryptedManifestDecryptionFailed
 
     public var errorDescription: String? {
         switch self {
@@ -486,6 +490,8 @@ public enum ManifestCodecError: Error, LocalizedError, Sendable, Equatable {
         case .compressionFailed: return L10n.tr("error.manifest.compressionFailed")
         case .decompressionFailed: return L10n.tr("error.manifest.decompressionFailed")
         case .manifestTooLarge(let limit): return L10n.tr("error.manifest.tooLarge", Int64(limit / (1024 * 1024)))
+        case .encryptedManifestKeyRequired: return L10n.tr("error.manifest.keyRequired")
+        case .encryptedManifestDecryptionFailed: return L10n.tr("error.manifest.decryptFailed")
         }
     }
 }
@@ -499,6 +505,16 @@ public enum ManifestCodec {
     public static let maxCompressedBytes: Int = 16 * 1024 * 1024
     public static let maxDecompressedBytes: Int = 64 * 1024 * 1024
 
+    /// Encrypted manifest binary envelope magic ("FLDM"), version 1, 32-byte salt + AES-256-GCM combined box.
+    public static let encryptedMagic: [UInt8] = [0x46, 0x4C, 0x44, 0x4D] // "FLDM"
+    public static let encryptedEnvelopeVersion: UInt32 = 1
+    private static let manifestHKDFInfo = Data("folded-cloud-manifest-v2-e2ee".utf8)
+
+    public static func isEncryptedEnvelope(_ data: Data) -> Bool {
+        guard data.count >= 4 else { return false }
+        return Array(data.prefix(4)) == encryptedMagic
+    }
+
     public static func encodeCompressed(_ manifest: FoldedManifestV2) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -510,6 +526,77 @@ public enum ManifestCodec {
         }
     }
 
+    /// Encrypts a compressed `FoldedManifestV2` into an authenticated `"FLDM"` AES-256-GCM envelope
+    /// bound to `manifest.storageChatID` via AAD so Telegram cannot read filenames or folder trees.
+    public static func encodeEncrypted(_ manifest: FoldedManifestV2, masterKey: SymmetricKey) throws -> Data {
+        let compressed = try encodeCompressed(manifest)
+        let salt = CryptoEngine.generateFileSalt()
+        let derivedKey = HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: masterKey,
+            salt: salt,
+            info: manifestHKDFInfo,
+            outputByteCount: 32
+        )
+        let aad = Data("FLDM|v\(encryptedEnvelopeVersion)|\(manifest.storageChatID)".utf8)
+        let sealed = try AES.GCM.seal(compressed, using: derivedKey, authenticating: aad)
+        guard let combined = sealed.combined else {
+            throw ManifestCodecError.compressionFailed
+        }
+
+        var out = Data()
+        out.reserveCapacity(4 + 4 + salt.count + combined.count)
+        out.append(contentsOf: encryptedMagic)
+        var verBE = encryptedEnvelopeVersion.bigEndian
+        out.append(Data(bytes: &verBE, count: 4))
+        out.append(salt)
+        out.append(combined)
+        return out
+    }
+
+    /// Decrypts an `"FLDM"` encrypted manifest envelope using the candidate decryption key ring.
+    public static func decodeEncrypted(
+        _ data: Data,
+        candidateKeys: [SymmetricKey],
+        expectedStorageChatID: Int64
+    ) throws -> FoldedManifestV2 {
+        // Header: 4B magic + 4B version + 32B salt + 12B nonce + 16B tag = 68 bytes minimum
+        guard data.count >= 68, isEncryptedEnvelope(data) else {
+            throw ManifestCodecError.encryptedManifestDecryptionFailed
+        }
+        guard data.count <= maxCompressedBytes + 256 else {
+            throw ManifestCodecError.manifestTooLarge(limitBytes: maxCompressedBytes)
+        }
+        let verBytes = data.subdata(in: 4..<8)
+        let version = verBytes.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).bigEndian }
+        guard version == encryptedEnvelopeVersion else {
+            throw ManifestCodecError.unsupportedVersion(Int(version))
+        }
+        guard !candidateKeys.isEmpty else {
+            throw ManifestCodecError.encryptedManifestKeyRequired
+        }
+
+        let salt = data.subdata(in: 8..<40)
+        let combinedBox = data.subdata(in: 40..<data.count)
+        let aad = Data("FLDM|v\(version)|\(expectedStorageChatID)".utf8)
+
+        guard let sealedBox = try? AES.GCM.SealedBox(combined: combinedBox) else {
+            throw ManifestCodecError.encryptedManifestDecryptionFailed
+        }
+
+        for key in candidateKeys {
+            let derivedKey = HKDF<SHA256>.deriveKey(
+                inputKeyMaterial: key,
+                salt: salt,
+                info: manifestHKDFInfo,
+                outputByteCount: 32
+            )
+            if let compressedPlain = try? AES.GCM.open(sealedBox, using: derivedKey, authenticating: aad) {
+                return try decodeCompressed(compressedPlain)
+            }
+        }
+        throw ManifestCodecError.encryptedManifestDecryptionFailed
+    }
+
     public static func decodeCompressed(_ compressedData: Data) throws -> FoldedManifestV2 {
         let rawData = try decompressIfNeeded(compressedData, maxDecompressedBytes: maxDecompressedBytes)
         let manifest = try JSONDecoder().decode(FoldedManifestV2.self, from: rawData)
@@ -519,14 +606,25 @@ public enum ManifestCodec {
         return manifest
     }
 
-    /// Unified decoder supporting BOTH v2 (`folded_manifest_v2.json.zlib`) and legacy v1 (`manifest.json`),
-    /// automatically converting v1 manifests and remapping MTProto IDs into TDLib format.
+    /// Unified decoder supporting encrypted `FLDM` v2 manifests, plaintext v2 (`folded_manifest_v2.json.zlib`),
+    /// and legacy v1 (`manifest.json`), automatically converting v1 manifests and remapping MTProto IDs.
     public static func decodeAny(
         _ data: Data,
         savedMessagesChatID: Int64,
         targetStorageChatID: Int64? = nil,
+        candidateKeys: [SymmetricKey] = [],
         maxDecompressedBytes: Int = ManifestCodec.maxDecompressedBytes
     ) throws -> ManifestDecodeResult {
+        if isEncryptedEnvelope(data) {
+            let chatID = targetStorageChatID ?? savedMessagesChatID
+            let decrypted = try decodeEncrypted(
+                data,
+                candidateKeys: candidateKeys,
+                expectedStorageChatID: chatID
+            )
+            return .v2(decrypted)
+        }
+
         let rawData = try decompressIfNeeded(data, maxDecompressedBytes: maxDecompressedBytes)
         let probe = try JSONDecoder().decode(ManifestVersionProbe.self, from: rawData)
 
