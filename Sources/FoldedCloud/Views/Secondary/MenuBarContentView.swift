@@ -287,6 +287,41 @@ struct MenuBarContentView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(.horizontal, 6)
+        } else if let maint = model.maintenanceSnapshot {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Image(systemName: maint.job.status == .waitingNetwork ? "wifi.slash" : (maint.job.status == .paused ? "pause.circle.fill" : "gearshape.2.fill"))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(maint.job.status == .waitingNetwork ? .orange : Color.accentColor)
+                    Text(
+                        maint.job.status == .waitingNetwork
+                            ? L10n.tr("maint.menubar.waitingNet")
+                            : (maint.job.status == .paused
+                                ? L10n.tr("maint.menubar.paused", Int64(maint.job.processedFiles), Int64(maint.job.totalFiles))
+                                : L10n.tr("maint.menubar.running", Int64(maint.job.processedFiles), Int64(maint.job.totalFiles)))
+                    )
+                    .font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button(L10n.tr("common.open")) {
+                        model.selectedSettingsTab = maint.job.operation == .reformatStorage ? .storage : .security
+                        openMainWindow()
+                    }
+                    .buttonStyle(.link)
+                    .font(.system(size: 11))
+                }
+
+                ProgressView(value: maint.job.fractionCompleted)
+                    .progressViewStyle(.linear)
+
+                Text(maint.statusDetail ?? maint.currentFileName ?? SettingsView.operationTitle(maint.job.operation))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            .padding(.horizontal, 6)
         } else {
             VStack(spacing: 5) {
                 HStack(spacing: 6) {

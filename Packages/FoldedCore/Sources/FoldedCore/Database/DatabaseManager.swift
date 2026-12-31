@@ -216,6 +216,46 @@ public final class DatabaseManager: Sendable {
                 """)
         }
 
+        migrator.registerMigration("v8_maintenance_jobs") { db in
+            try db.execute(sql: """
+                CREATE TABLE maintenance_jobs (
+                    id TEXT PRIMARY KEY,
+                    operation TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    options_json TEXT NOT NULL,
+                    storage_chat_id INTEGER NOT NULL,
+                    total_files INTEGER NOT NULL DEFAULT 0,
+                    total_bytes INTEGER NOT NULL DEFAULT 0,
+                    completed_files INTEGER NOT NULL DEFAULT 0,
+                    completed_bytes INTEGER NOT NULL DEFAULT 0,
+                    skipped_files INTEGER NOT NULL DEFAULT 0,
+                    failed_files INTEGER NOT NULL DEFAULT 0,
+                    was_interrupted INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE maintenance_job_items (
+                    job_id TEXT NOT NULL REFERENCES maintenance_jobs(id) ON DELETE CASCADE,
+                    file_id TEXT NOT NULL,
+                    file_name TEXT NOT NULL,
+                    file_size INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    error_message TEXT,
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY (job_id, file_id)
+                );
+                CREATE INDEX idx_maint_items_status ON maintenance_job_items(job_id, status);
+                CREATE TABLE maintenance_pending_deletes (
+                    job_id TEXT NOT NULL REFERENCES maintenance_jobs(id) ON DELETE CASCADE,
+                    chat_id INTEGER NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    is_external INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (job_id, chat_id, message_id)
+                );
+                """)
+        }
+
         return migrator
     }
 
@@ -2054,6 +2094,9 @@ public final class DatabaseManager: Sendable {
                 DELETE FROM sync_state;
                 DELETE FROM search_fts;
                 DELETE FROM ipc_jobs;
+                DELETE FROM maintenance_pending_deletes;
+                DELETE FROM maintenance_job_items;
+                DELETE FROM maintenance_jobs;
                 """)
         }
     }
@@ -2165,6 +2208,396 @@ public final class DatabaseManager: Sendable {
         try dbPool.write { db in
             let cutoff = Int64(Date().timeIntervalSince1970) - olderThanSeconds
             try db.execute(sql: "DELETE FROM ipc_jobs WHERE updated_at < ?", arguments: [cutoff])
+        }
+    }
+
+    // MARK: - Storage Format Audit, Atomic In-Place Rewrite & Resumable Maintenance Checkpoints
+
+    public func fetchStorageAuditInputs(storageChatID: Int64) throws -> (files: [FileRecord], chunkCounts: [String: Int]) {
+        try dbPool.read { db in
+            let files: [FileRecord]
+            if storageChatID != 0 {
+                files = try FileRecord.fetchAll(
+                    db,
+                    sql: "SELECT * FROM files WHERE storage_chat_id = ? AND deleted_at IS NULL",
+                    arguments: [storageChatID]
+                )
+            } else {
+                files = try FileRecord.fetchAll(
+                    db,
+                    sql: "SELECT * FROM files WHERE deleted_at IS NULL"
+                )
+            }
+
+            let rows = try Row.fetchAll(
+                db,
+                sql: "SELECT file_id, COUNT(*) AS cnt FROM chunks GROUP BY file_id"
+            )
+            var counts: [String: Int] = [:]
+            counts.reserveCapacity(rows.count)
+            for row in rows {
+                if let fid: String = row["file_id"], let cnt: Int = row["cnt"] {
+                    counts[fid] = cnt
+                }
+            }
+            return (files, counts)
+        }
+    }
+
+    public func countChunkReferences(chatID: Int64, messageID: Int64) throws -> Int {
+        try dbPool.read { db in
+            try Int.fetchOne(
+                db,
+                sql: "SELECT COUNT(*) FROM chunks WHERE chat_id = ? AND message_id = ?",
+                arguments: [chatID, messageID]
+            ) ?? 0
+        }
+    }
+
+    /// Atomically replaces all chunks & format/encryption metadata for `fileID` in-place,
+    /// preserving `id`, `canonicalRootID` (`versionOf`), `folderID`, `name`, `isStarred`, `createdAt`,
+    /// `versionNumber`, and `isCurrentVersion`. Returns the previous chunks so the caller can safely
+    /// delete unreferenced old Telegram messages ONLY AFTER the updated manifest v2 is published.
+    @discardableResult
+    public func replaceFileChunksInPlace(
+        fileID: String,
+        newChunks: [ChunkRecord],
+        newChunkSize: Int64,
+        newSHA256: String,
+        isEncrypted: Bool,
+        encryptionVersion: Int,
+        fileSaltHex: String?,
+        clearExternalFlag: Bool
+    ) throws -> [ChunkRecord] {
+        try dbPool.write { db in
+            guard var file = try FileRecord.fetchOne(db, key: fileID) else {
+                return []
+            }
+            let oldChunks = try ChunkRecord.fetchAll(
+                db,
+                sql: "SELECT * FROM chunks WHERE file_id = ? ORDER BY part_index ASC",
+                arguments: [fileID]
+            )
+
+            try db.execute(sql: "DELETE FROM chunks WHERE file_id = ?", arguments: [fileID])
+            for var chunk in newChunks {
+                chunk.fileID = fileID
+                try chunk.insert(db)
+            }
+
+            file.chunkSize = max(1, newChunkSize)
+            file.sha256 = newSHA256
+            file.isEncrypted = isEncrypted
+            file.encryptionVersion = isEncrypted ? max(1, encryptionVersion) : 0
+            file.fileSaltHex = isEncrypted ? fileSaltHex : nil
+            if clearExternalFlag {
+                file.isExternal = false
+            }
+            file.updatedAt = Int64(Date().timeIntervalSince1970)
+            file.changeSeq = try Self.allocateChangeSeq(db)
+            try file.update(db)
+
+            return oldChunks
+        }
+    }
+
+    public func createMaintenanceJob(_ job: MaintenanceJobRecord, items: [MaintenanceJobItemRecord]) throws {
+        let optionsData = try JSONEncoder().encode(job.options)
+        let optionsJSON = String(data: optionsData, encoding: .utf8) ?? "{}"
+        try dbPool.write { db in
+            try db.execute(sql: "DELETE FROM maintenance_pending_deletes WHERE job_id = ?", arguments: [job.id])
+            try db.execute(sql: "DELETE FROM maintenance_job_items WHERE job_id = ?", arguments: [job.id])
+            try db.execute(sql: "DELETE FROM maintenance_jobs WHERE id = ?", arguments: [job.id])
+
+            try db.execute(
+                sql: """
+                INSERT INTO maintenance_jobs (
+                    id, operation, status, options_json, storage_chat_id,
+                    total_files, total_bytes, completed_files, completed_bytes,
+                    skipped_files, failed_files, was_interrupted, last_error,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                arguments: [
+                    job.id, job.operation.rawValue, job.status.rawValue, optionsJSON, job.storageChatID,
+                    job.totalFiles, job.totalBytes, job.completedFiles, job.completedBytes,
+                    job.skippedFiles, job.failedFiles, job.wasInterrupted ? 1 : 0, job.lastError,
+                    job.createdAt, job.updatedAt
+                ]
+            )
+
+            for item in items {
+                try db.execute(
+                    sql: """
+                    INSERT INTO maintenance_job_items (
+                        job_id, file_id, file_name, file_size, status, error_message, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    arguments: [
+                        job.id, item.fileID, item.fileName, item.fileSize,
+                        item.status.rawValue, item.errorMessage, item.updatedAt
+                    ]
+                )
+            }
+        }
+    }
+
+    private static func decodeMaintenanceJob(from row: Row) -> MaintenanceJobRecord? {
+        guard let id: String = row["id"],
+              let opRaw: String = row["operation"],
+              let op = MaintenanceOperation(rawValue: opRaw),
+              let statusRaw: String = row["status"],
+              let status = MaintenanceJobStatus(rawValue: statusRaw),
+              let optionsJSON: String = row["options_json"],
+              let optionsData = optionsJSON.data(using: .utf8),
+              let options = try? JSONDecoder().decode(MaintenanceOptions.self, from: optionsData)
+        else { return nil }
+
+        return MaintenanceJobRecord(
+            id: id,
+            operation: op,
+            status: status,
+            options: options,
+            storageChatID: row["storage_chat_id"] ?? 0,
+            totalFiles: row["total_files"] ?? 0,
+            totalBytes: row["total_bytes"] ?? 0,
+            completedFiles: row["completed_files"] ?? 0,
+            completedBytes: row["completed_bytes"] ?? 0,
+            skippedFiles: row["skipped_files"] ?? 0,
+            failedFiles: row["failed_files"] ?? 0,
+            wasInterrupted: (row["was_interrupted"] as Int? ?? 0) != 0,
+            lastError: row["last_error"],
+            createdAt: row["created_at"] ?? 0,
+            updatedAt: row["updated_at"] ?? 0
+        )
+    }
+
+    public func fetchActiveMaintenanceJob(jobID: String = MaintenanceJobRecord.activeJobID) throws -> MaintenanceJobRecord? {
+        try dbPool.read { db in
+            guard let row = try Row.fetchOne(
+                db,
+                sql: "SELECT * FROM maintenance_jobs WHERE id = ?",
+                arguments: [jobID]
+            ) else { return nil }
+            return Self.decodeMaintenanceJob(from: row)
+        }
+    }
+
+    /// Crash / power-loss / quit recovery: resets any items left `inProgress` back to `pending`
+    /// and transitions an active `running` / `waitingNetwork` job to `.paused` with `wasInterrupted = true`
+    /// so the user can resume cleanly on the next launch without losing a single file.
+    @discardableResult
+    public func recoverInterruptedMaintenanceJob(jobID: String = MaintenanceJobRecord.activeJobID) throws -> MaintenanceJobRecord? {
+        try dbPool.write { db in
+            guard let row = try Row.fetchOne(
+                db,
+                sql: "SELECT * FROM maintenance_jobs WHERE id = ?",
+                arguments: [jobID]
+            ), var job = Self.decodeMaintenanceJob(from: row) else {
+                return nil
+            }
+
+            let now = Int64(Date().timeIntervalSince1970)
+            try db.execute(
+                sql: "UPDATE maintenance_job_items SET status = 'pending', updated_at = ? WHERE job_id = ? AND status = 'inProgress'",
+                arguments: [now, jobID]
+            )
+
+            // Recompute exact counters from items table to guarantee mathematical consistency after crashes
+            let doneCount = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM maintenance_job_items WHERE job_id = ? AND status = 'done'", arguments: [jobID]) ?? 0
+            let doneBytes = try Int64.fetchOne(db, sql: "SELECT COALESCE(SUM(file_size), 0) FROM maintenance_job_items WHERE job_id = ? AND status = 'done'", arguments: [jobID]) ?? 0
+            let skippedCount = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM maintenance_job_items WHERE job_id = ? AND status = 'skipped'", arguments: [jobID]) ?? 0
+            let failedCount = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM maintenance_job_items WHERE job_id = ? AND status = 'failed'", arguments: [jobID]) ?? 0
+            let pendingCount = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM maintenance_job_items WHERE job_id = ? AND status = 'pending'", arguments: [jobID]) ?? 0
+
+            job.completedFiles = doneCount
+            job.completedBytes = doneBytes
+            job.skippedFiles = skippedCount
+            job.failedFiles = failedCount
+            job.updatedAt = now
+
+            if pendingCount == 0 && (job.status == .running || job.status == .waitingNetwork || job.status == .paused) {
+                job.status = .completed
+                job.wasInterrupted = false
+            } else if job.status == .running || job.status == .waitingNetwork {
+                job.status = .paused
+                job.wasInterrupted = true
+            }
+
+            try db.execute(
+                sql: """
+                UPDATE maintenance_jobs
+                SET status = ?, completed_files = ?, completed_bytes = ?, skipped_files = ?, failed_files = ?,
+                    was_interrupted = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                arguments: [
+                    job.status.rawValue, job.completedFiles, job.completedBytes,
+                    job.skippedFiles, job.failedFiles, job.wasInterrupted ? 1 : 0, now, jobID
+                ]
+            )
+            return job
+        }
+    }
+
+    public func resetInProgressMaintenanceItems(jobID: String = MaintenanceJobRecord.activeJobID) throws {
+        try dbPool.write { db in
+            let now = Int64(Date().timeIntervalSince1970)
+            try db.execute(
+                sql: "UPDATE maintenance_job_items SET status = 'pending', updated_at = ? WHERE job_id = ? AND status = 'inProgress'",
+                arguments: [now, jobID]
+            )
+        }
+    }
+
+    public func claimNextPendingMaintenanceItem(jobID: String = MaintenanceJobRecord.activeJobID) throws -> MaintenanceJobItemRecord? {
+        try dbPool.write { db in
+            guard let row = try Row.fetchOne(
+                db,
+                sql: "SELECT * FROM maintenance_job_items WHERE job_id = ? AND status = 'pending' ORDER BY rowid ASC LIMIT 1",
+                arguments: [jobID]
+            ), let fileID: String = row["file_id"], let fileName: String = row["file_name"] else {
+                return nil
+            }
+            let fileSize: Int64 = row["file_size"] ?? 0
+            let now = Int64(Date().timeIntervalSince1970)
+            try db.execute(
+                sql: "UPDATE maintenance_job_items SET status = 'inProgress', updated_at = ? WHERE job_id = ? AND file_id = ?",
+                arguments: [now, jobID, fileID]
+            )
+            return MaintenanceJobItemRecord(
+                jobID: jobID,
+                fileID: fileID,
+                fileName: fileName,
+                fileSize: fileSize,
+                status: .inProgress,
+                errorMessage: nil,
+                updatedAt: now
+            )
+        }
+    }
+
+    @discardableResult
+    public func completeMaintenanceItem(
+        jobID: String = MaintenanceJobRecord.activeJobID,
+        fileID: String,
+        status: MaintenanceItemStatus,
+        errorMessage: String? = nil
+    ) throws -> MaintenanceJobRecord? {
+        try dbPool.write { db in
+            let now = Int64(Date().timeIntervalSince1970)
+            try db.execute(
+                sql: "UPDATE maintenance_job_items SET status = ?, error_message = ?, updated_at = ? WHERE job_id = ? AND file_id = ?",
+                arguments: [status.rawValue, errorMessage, now, jobID, fileID]
+            )
+
+            let doneCount = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM maintenance_job_items WHERE job_id = ? AND status = 'done'", arguments: [jobID]) ?? 0
+            let doneBytes = try Int64.fetchOne(db, sql: "SELECT COALESCE(SUM(file_size), 0) FROM maintenance_job_items WHERE job_id = ? AND status = 'done'", arguments: [jobID]) ?? 0
+            let skippedCount = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM maintenance_job_items WHERE job_id = ? AND status = 'skipped'", arguments: [jobID]) ?? 0
+            let failedCount = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM maintenance_job_items WHERE job_id = ? AND status = 'failed'", arguments: [jobID]) ?? 0
+
+            try db.execute(
+                sql: """
+                UPDATE maintenance_jobs
+                SET completed_files = ?, completed_bytes = ?, skipped_files = ?, failed_files = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                arguments: [doneCount, doneBytes, skippedCount, failedCount, now, jobID]
+            )
+
+            guard let row = try Row.fetchOne(db, sql: "SELECT * FROM maintenance_jobs WHERE id = ?", arguments: [jobID]) else {
+                return nil
+            }
+            return Self.decodeMaintenanceJob(from: row)
+        }
+    }
+
+    public func updateMaintenanceJobStatus(
+        jobID: String = MaintenanceJobRecord.activeJobID,
+        status: MaintenanceJobStatus,
+        lastError: String? = nil,
+        wasInterrupted: Bool? = nil
+    ) throws {
+        try dbPool.write { db in
+            let now = Int64(Date().timeIntervalSince1970)
+            if let wasInterrupted {
+                try db.execute(
+                    sql: "UPDATE maintenance_jobs SET status = ?, last_error = ?, was_interrupted = ?, updated_at = ? WHERE id = ?",
+                    arguments: [status.rawValue, lastError, wasInterrupted ? 1 : 0, now, jobID]
+                )
+            } else {
+                try db.execute(
+                    sql: "UPDATE maintenance_jobs SET status = ?, last_error = ?, updated_at = ? WHERE id = ?",
+                    arguments: [status.rawValue, lastError, now, jobID]
+                )
+            }
+        }
+    }
+
+    public func enqueueMaintenancePendingDeletes(
+        jobID: String = MaintenanceJobRecord.activeJobID,
+        entries: [MaintenancePendingDelete]
+    ) throws {
+        guard !entries.isEmpty else { return }
+        try dbPool.write { db in
+            for entry in entries where entry.messageID != 0 {
+                try db.execute(
+                    sql: """
+                    INSERT OR IGNORE INTO maintenance_pending_deletes (job_id, chat_id, message_id, is_external)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    arguments: [jobID, entry.chatID, entry.messageID, entry.isExternal ? 1 : 0]
+                )
+            }
+        }
+    }
+
+    public func listMaintenancePendingDeletes(jobID: String = MaintenanceJobRecord.activeJobID) throws -> [MaintenancePendingDelete] {
+        try dbPool.read { db in
+            let rows = try Row.fetchAll(
+                db,
+                sql: "SELECT chat_id, message_id, is_external FROM maintenance_pending_deletes WHERE job_id = ?",
+                arguments: [jobID]
+            )
+            return rows.compactMap { row in
+                guard let chatID: Int64 = row["chat_id"], let msgID: Int64 = row["message_id"] else { return nil }
+                let isExt: Bool = (row["is_external"] as Int? ?? 0) != 0
+                return MaintenancePendingDelete(chatID: chatID, messageID: msgID, isExternal: isExt)
+            }
+        }
+    }
+
+    public func clearMaintenancePendingDeletes(
+        jobID: String = MaintenanceJobRecord.activeJobID,
+        entries: [MaintenancePendingDelete]
+    ) throws {
+        guard !entries.isEmpty else { return }
+        try dbPool.write { db in
+            for entry in entries {
+                try db.execute(
+                    sql: "DELETE FROM maintenance_pending_deletes WHERE job_id = ? AND chat_id = ? AND message_id = ?",
+                    arguments: [jobID, entry.chatID, entry.messageID]
+                )
+            }
+        }
+    }
+
+    public func deleteMaintenanceJob(jobID: String = MaintenanceJobRecord.activeJobID) throws {
+        try dbPool.write { db in
+            try db.execute(sql: "DELETE FROM maintenance_pending_deletes WHERE job_id = ?", arguments: [jobID])
+            try db.execute(sql: "DELETE FROM maintenance_job_items WHERE job_id = ?", arguments: [jobID])
+            try db.execute(sql: "DELETE FROM maintenance_jobs WHERE id = ?", arguments: [jobID])
+        }
+    }
+
+    public func listMaintenanceItemCounts(jobID: String = MaintenanceJobRecord.activeJobID) throws -> (done: Int, skipped: Int, failed: Int, inProgress: Int, pending: Int) {
+        try dbPool.read { db in
+            let done = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM maintenance_job_items WHERE job_id = ? AND status = 'done'", arguments: [jobID]) ?? 0
+            let skipped = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM maintenance_job_items WHERE job_id = ? AND status = 'skipped'", arguments: [jobID]) ?? 0
+            let failed = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM maintenance_job_items WHERE job_id = ? AND status = 'failed'", arguments: [jobID]) ?? 0
+            let inProg = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM maintenance_job_items WHERE job_id = ? AND status = 'inProgress'", arguments: [jobID]) ?? 0
+            let pending = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM maintenance_job_items WHERE job_id = ? AND status = 'pending'", arguments: [jobID]) ?? 0
+            return (done, skipped, failed, inProg, pending)
         }
     }
 }

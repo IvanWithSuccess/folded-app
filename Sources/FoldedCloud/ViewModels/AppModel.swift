@@ -49,6 +49,7 @@ public final class AppModel {
     public let registrar: FileProviderRegistrar
     public let transferEngine: TransferEngine
     public let manifestSync: ManifestSyncService
+    public let maintenanceEngine: CloudMaintenanceEngine
     public let updater: AppUpdaterService
     public var mirrorEngine: MirrorEngine!
     private var ipcServer: AppGroupIPCServer?
@@ -98,7 +99,18 @@ public final class AppModel {
     public var fileProviderStatus: FileProviderStatus = .notRegistered
     public var fileProviderRegistered: Bool { fileProviderStatus == .enabled }
     public var storageStats: StorageStats = StorageStats(totalFiles: 0, totalFolders: 0, totalCloudBytes: 0, cachedFiles: 0, cachedBytes: 0)
+    public var storageFormatAudit: StorageFormatAudit = .empty
+    public var maintenanceSnapshot: MaintenanceProgressSnapshot? = nil
+    public var isRebuildingManifest: Bool = false
     public var isSyncingManifest: Bool = false
+
+    public var isMaintenanceActive: Bool {
+        maintenanceSnapshot?.isRunningOrWaiting == true
+    }
+
+    public var currentTargetChunkBytes: Int64 {
+        ChunkConstants.maxChunkSize(isPremium: userProfile?.isPremium == true, customLimitGB: customChunkLimitGB)
+    }
 
     // Global Banner (for Auth / Preferences window)
     public var bannerMessage: String? = nil
@@ -148,6 +160,15 @@ public final class AppModel {
         self.manifestSync = ManifestSyncService(
             database: db,
             tdlib: self.tdlib,
+            registrar: self.registrar,
+            paths: resolvedPaths
+        )
+        self.maintenanceEngine = CloudMaintenanceEngine(
+            database: db,
+            tdlib: self.tdlib,
+            transferEngine: self.transferEngine,
+            manifestSync: self.manifestSync,
+            cacheManager: self.cacheManager,
             registrar: self.registrar,
             paths: resolvedPaths
         )
@@ -292,6 +313,7 @@ public final class AppModel {
         tempCleanupTask = nil
 
         await updater.stopPeriodicChecks()
+        await maintenanceEngine.shutdownForAppTermination()
         await mirrorEngine.stopAll()
         await manifestSync.stopBackgroundCrawler()
         await tdlib.shutdown()
@@ -519,7 +541,46 @@ public final class AppModel {
 
         await manifestSync.startBackgroundCrawler()
         await mirrorEngine.startAll()
+
+        await maintenanceEngine.configure(
+            storageChatID: chatID,
+            onProgressChanged: { [weak self] snap in
+                await MainActor.run {
+                    self?.maintenanceSnapshot = snap
+                }
+            },
+            onPauseMirrors: { [weak self] in
+                guard let self else { return }
+                await self.mirrorEngine.stopAll()
+            },
+            onResumeMirrors: { [weak self] in
+                guard let self else { return }
+                await self.mirrorEngine.startAll()
+                await MainActor.run { self.reloadMirrors() }
+            },
+            onMaintenanceCompleted: { [weak self] completedJob in
+                await MainActor.run {
+                    guard let self else { return }
+                    self.reloadDaemonState()
+                    self.refreshStorageFormatAudit(checkRemoteLegacyV1: false)
+                    let msg: String
+                    if completedJob.failedFiles > 0 || completedJob.skippedFiles > 0 {
+                        msg = L10n.tr(
+                            "maint.banner.doneWithNotes",
+                            Int64(completedJob.completedFiles),
+                            Int64(completedJob.skippedFiles),
+                            Int64(completedJob.failedFiles)
+                        )
+                    } else {
+                        msg = L10n.tr("maint.banner.done", Int64(completedJob.completedFiles))
+                    }
+                    self.showBanner(msg)
+                }
+            }
+        )
+        await maintenanceEngine.recoverOnStartup()
         reloadDaemonState()
+        refreshStorageFormatAudit(checkRemoteLegacyV1: true)
         prefetchCloudThumbnails()
     }
 
@@ -587,6 +648,7 @@ public final class AppModel {
     }
 
     public func logout() async {
+        await maintenanceEngine.cancelJob()
         await transferEngine.cancelAllActive()
         await mirrorEngine.stopAll()
         await manifestSync.stopBackgroundCrawler()
@@ -611,6 +673,8 @@ public final class AppModel {
         mirrorRuntimeStatuses = [:]
         mirrorFolderStats = [:]
         mirrorCloudDisplayNames = [:]
+        maintenanceSnapshot = nil
+        storageFormatAudit = .empty
         daemonReloadTask?.cancel()
         daemonReloadTask = nil
         transfers = []
@@ -922,6 +986,119 @@ public final class AppModel {
             await MainActor.run { [weak self] in
                 self?.storageStats = stats
             }
+        }
+    }
+
+    // MARK: - Storage Maintenance, Manifest Upgrade & Bulk E2EE
+
+    public func refreshStorageFormatAudit(checkRemoteLegacyV1: Bool = false) {
+        let db = self.database
+        let chatID = self.storageChatID
+        let targetChunk = self.currentTargetChunkBytes
+        let sync = self.manifestSync
+        let currentHasV1 = self.storageFormatAudit.hasLegacyV1Manifest
+
+        Task.detached(priority: .utility) { [weak self] in
+            let (files, chunkCounts) = (try? db.fetchStorageAuditInputs(storageChatID: chatID)) ?? ([], [:])
+            let hasV1: Bool
+            if checkRemoteLegacyV1 && chatID != 0 {
+                hasV1 = await sync.hasLegacyV1ManifestInChat()
+            } else {
+                hasV1 = currentHasV1
+            }
+            let audit = StorageMaintenancePolicy.audit(
+                files: files,
+                chunkCounts: chunkCounts,
+                targetChunkSize: targetChunk,
+                hasLegacyV1Manifest: hasV1
+            )
+            await MainActor.run { [weak self] in
+                self?.storageFormatAudit = audit
+            }
+        }
+    }
+
+    public func previewMaintenanceSelection(
+        operation: MaintenanceOperation,
+        options: MaintenanceOptions
+    ) async -> (files: [FileRecord], totalBytes: Int64) {
+        let db = self.database
+        let chatID = self.storageChatID
+        return await Task.detached(priority: .utility) {
+            let (files, chunkCounts) = (try? db.fetchStorageAuditInputs(storageChatID: chatID)) ?? ([], [:])
+            let eligible = StorageMaintenancePolicy.selectEligibleFiles(
+                operation: operation,
+                options: options,
+                files: files,
+                chunkCounts: chunkCounts
+            )
+            let bytes = eligible.reduce(Int64(0)) { $0 + $1.size }
+            return (eligible, bytes)
+        }.value
+    }
+
+    public func startMaintenance(operation: MaintenanceOperation, options: MaintenanceOptions) async {
+        guard storageChatID != 0 else { return }
+
+        // Ensure master key exists for operations that encrypt or decrypt
+        let needsKey = (operation == .encryptAll || operation == .decryptAll || (operation == .reformatStorage && options.applyEncryption))
+        if needsKey && !keychain.hasMasterKey() {
+            if operation == .decryptAll {
+                showBanner(L10n.tr("maint.err.noKeyForDecrypt"), isError: true)
+                return
+            }
+            do {
+                try setupE2EEKey()
+            } catch {
+                showBanner(error.localizedDescription, isError: true)
+                return
+            }
+        }
+
+        let preview = await previewMaintenanceSelection(operation: operation, options: options)
+        guard !preview.files.isEmpty else {
+            showBanner(L10n.tr("maint.banner.nothingToProcess"))
+            return
+        }
+
+        do {
+            try await maintenanceEngine.startJob(operation: operation, options: options, files: preview.files)
+        } catch {
+            showBanner(error.localizedDescription, isError: true)
+        }
+    }
+
+    public func pauseMaintenance() async {
+        await maintenanceEngine.pauseJob()
+        refreshStorageFormatAudit(checkRemoteLegacyV1: false)
+    }
+
+    public func resumeMaintenance() async {
+        await maintenanceEngine.resumeJob()
+    }
+
+    public func cancelMaintenance() async {
+        await maintenanceEngine.cancelJob()
+        reloadDaemonState()
+        refreshStorageFormatAudit(checkRemoteLegacyV1: false)
+        showBanner(L10n.tr("maint.banner.cancelled"))
+    }
+
+    public func rebuildManifestToLatest(deleteLegacyV1: Bool) async {
+        guard !isRebuildingManifest, storageChatID != 0 else { return }
+        isRebuildingManifest = true
+        defer { isRebuildingManifest = false }
+        do {
+            let report = try await manifestSync.rebuildAndUpgradeManifest(deleteLegacyV1: deleteLegacyV1)
+            reloadDaemonState()
+            refreshStorageFormatAudit(checkRemoteLegacyV1: true)
+            if report.deletedLegacyV1Count > 0 {
+                showBanner(L10n.tr("maint.banner.manifestRebuiltCleanedV1", Int64(report.filesCount), Int64(report.deletedLegacyV1Count)))
+            } else {
+                showBanner(L10n.tr("maint.banner.manifestRebuilt", Int64(report.filesCount)))
+            }
+        } catch {
+            showBanner(error.localizedDescription, isError: true)
         }
     }
 

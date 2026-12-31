@@ -1,5 +1,13 @@
+import CryptoKit
 import FoldedCore
 import Foundation
+import Network
+
+public struct ManifestRebuildReport: Sendable, Equatable {
+    public let filesCount: Int
+    public let foldersCount: Int
+    public let deletedLegacyV1Count: Int
+}
 
 public actor ManifestSyncService {
     private let database: DatabaseManager
@@ -417,6 +425,746 @@ public actor ManifestSyncService {
             if let onFilesUpdated {
                 await onFilesUpdated()
             }
+        }
+    }
+
+    public func hasLegacyV1ManifestInChat() async -> Bool {
+        guard storageChatID != 0 else { return false }
+        let ids = await tdlib.listLegacyV1ManifestMessageIDs(chatID: storageChatID)
+        return !ids.isEmpty
+    }
+
+    /// Force-merges any remote updates, purges cross-chat leaks, rebuilds a clean compressed `FoldedManifestV2`
+    /// snapshot in Telegram, and (only when explicitly requested by the user) cleans up legacy v1 manifest messages.
+    public func rebuildAndUpgradeManifest(deleteLegacyV1: Bool) async throws -> ManifestRebuildReport {
+        guard storageChatID != 0 else {
+            return ManifestRebuildReport(filesCount: 0, foldersCount: 0, deletedLegacyV1Count: 0)
+        }
+
+        _ = try? await pullManifest(force: true)
+        _ = try? database.purgeCrossChatFiles(keepingStorageChatID: storageChatID)
+        try await pushManifestNow()
+
+        var deletedV1 = 0
+        if deleteLegacyV1 {
+            let legacyIDs = await tdlib.listLegacyV1ManifestMessageIDs(chatID: storageChatID)
+            var verifiedIDs: [Int64] = []
+            for mid in legacyIDs {
+                if let safety = await tdlib.inspectMessageSafety(chatID: storageChatID, messageID: mid),
+                   safety.isMediaOrDocument && !safety.isForwarded {
+                    verifiedIDs.append(mid)
+                }
+            }
+            if !verifiedIDs.isEmpty {
+                try? await tdlib.deleteMessages(chatID: storageChatID, messageIDs: verifiedIDs)
+                deletedV1 = verifiedIDs.count
+            }
+        }
+
+        let snap = (try? database.exportFullSnapshot(storageChatID: storageChatID))
+        await registrar.signalChanges()
+        if let onFilesUpdated {
+            await onFilesUpdated()
+        }
+        return ManifestRebuildReport(
+            filesCount: snap?.files.count ?? 0,
+            foldersCount: snap?.folders.count ?? 0,
+            deletedLegacyV1Count: deletedV1
+        )
+    }
+}
+
+// MARK: - Crash-Resumable Cloud Storage Maintenance Engine
+
+public enum MaintenanceStepPhase: String, Sendable, Equatable {
+    case idle
+    case inspecting
+    case downloading
+    case uploading
+    case committing
+    case waitingNetwork
+    case waitingFloodLimit
+}
+
+public struct MaintenanceProgressSnapshot: Sendable, Equatable {
+    public let job: MaintenanceJobRecord
+    public let currentFileName: String?
+    public let currentPhase: MaintenanceStepPhase
+    public let currentFileFraction: Double
+    public let statusDetail: String?
+
+    public var isRunningOrWaiting: Bool {
+        job.status == .running || job.status == .waitingNetwork
+    }
+
+    public var isPausedOrInterrupted: Bool {
+        job.status == .paused
+    }
+}
+
+/// Executes long-running cloud storage transformations (bulk encrypt, bulk decrypt, format unification)
+/// with per-file SQLite checkpointing, crash/power-loss recovery, NWPathMonitor offline auto-resume,
+/// Telegram FloodWait backoff, sleep prevention, mirror pausing, and strict non-interference with
+/// user text messages, forwarded posts, and personal captions.
+public actor CloudMaintenanceEngine {
+    private let database: DatabaseManager
+    private let tdlib: TDLibService
+    private let transferEngine: TransferEngine
+    private let manifestSync: ManifestSyncService
+    private let cacheManager: CacheManager
+    private let registrar: FileProviderRegistrar
+    private let paths: AppPaths
+
+    private var storageChatID: Int64 = 0
+    private var workerTask: Task<Void, Never>?
+    private var activeSnapshot: MaintenanceProgressSnapshot?
+    private var onProgressChanged: (@Sendable (MaintenanceProgressSnapshot?) async -> Void)?
+    private var onPauseMirrors: (@Sendable () async -> Void)?
+    private var onResumeMirrors: (@Sendable () async -> Void)?
+    private var onMaintenanceCompleted: (@Sendable (MaintenanceJobRecord) async -> Void)?
+
+    private var pathMonitor: NWPathMonitor?
+    private var isNetworkReachable: Bool = true
+    private var sleepAssertion: NSObjectProtocol?
+
+    public init(
+        database: DatabaseManager,
+        tdlib: TDLibService,
+        transferEngine: TransferEngine,
+        manifestSync: ManifestSyncService,
+        cacheManager: CacheManager,
+        registrar: FileProviderRegistrar,
+        paths: AppPaths
+    ) {
+        self.database = database
+        self.tdlib = tdlib
+        self.transferEngine = transferEngine
+        self.manifestSync = manifestSync
+        self.cacheManager = cacheManager
+        self.registrar = registrar
+        self.paths = paths
+    }
+
+    public func configure(
+        storageChatID: Int64,
+        onProgressChanged: @escaping @Sendable (MaintenanceProgressSnapshot?) async -> Void,
+        onPauseMirrors: @escaping @Sendable () async -> Void,
+        onResumeMirrors: @escaping @Sendable () async -> Void,
+        onMaintenanceCompleted: @escaping @Sendable (MaintenanceJobRecord) async -> Void
+    ) {
+        self.storageChatID = storageChatID
+        self.onProgressChanged = onProgressChanged
+        self.onPauseMirrors = onPauseMirrors
+        self.onResumeMirrors = onResumeMirrors
+        self.onMaintenanceCompleted = onMaintenanceCompleted
+        startNetworkMonitorIfNeeded()
+    }
+
+    public func currentSnapshot() -> MaintenanceProgressSnapshot? {
+        activeSnapshot
+    }
+
+    public func isActive() -> Bool {
+        activeSnapshot?.isRunningOrWaiting == true
+    }
+
+    /// Called on startup after workspace activation: recovers any interrupted/paused job cleanly
+    /// without automatically consuming bandwidth, presenting a one-click Resume banner to the user.
+    public func recoverOnStartup() async {
+        cleanupTempMaintenanceFiles()
+        guard let recovered = try? database.recoverInterruptedMaintenanceJob() else {
+            activeSnapshot = nil
+            await emitSnapshot(nil)
+            return
+        }
+        // Ignore stale job belonging to a different storage chat
+        if storageChatID != 0 && recovered.storageChatID != storageChatID {
+            try? database.deleteMaintenanceJob(jobID: recovered.id)
+            activeSnapshot = nil
+            await emitSnapshot(nil)
+            return
+        }
+        if recovered.status == .completed || recovered.status == .cancelled {
+            await flushPendingDeletesWithManifest(job: recovered)
+            try? database.deleteMaintenanceJob(jobID: recovered.id)
+            activeSnapshot = nil
+            await emitSnapshot(nil)
+            return
+        }
+        let snap = MaintenanceProgressSnapshot(
+            job: recovered,
+            currentFileName: nil,
+            currentPhase: .idle,
+            currentFileFraction: 0,
+            statusDetail: nil
+        )
+        activeSnapshot = snap
+        await emitSnapshot(snap)
+    }
+
+    public func startJob(
+        operation: MaintenanceOperation,
+        options: MaintenanceOptions,
+        files: [FileRecord]
+    ) async throws {
+        guard storageChatID != 0 else { return }
+        guard workerTask == nil else { return }
+        guard !files.isEmpty else { return }
+
+        let totalBytes = files.reduce(Int64(0)) { $0 + $1.size }
+        let now = Int64(Date().timeIntervalSince1970)
+        let job = MaintenanceJobRecord(
+            operation: operation,
+            status: .running,
+            options: options,
+            storageChatID: storageChatID,
+            totalFiles: files.count,
+            totalBytes: totalBytes,
+            wasInterrupted: false,
+            createdAt: now,
+            updatedAt: now
+        )
+        let items = files.map { file in
+            MaintenanceJobItemRecord(
+                jobID: job.id,
+                fileID: file.id,
+                fileName: file.name,
+                fileSize: file.size,
+                status: .pending,
+                updatedAt: now
+            )
+        }
+        try database.createMaintenanceJob(job, items: items)
+        await launchWorker(for: job)
+    }
+
+    public func resumeJob() async {
+        guard workerTask == nil else { return }
+        guard var job = try? database.fetchActiveMaintenanceJob() else { return }
+        guard job.status == .paused || job.status == .waitingNetwork || job.status == .failed else { return }
+
+        try? database.resetInProgressMaintenanceItems(jobID: job.id)
+        try? database.updateMaintenanceJobStatus(jobID: job.id, status: .running, lastError: nil, wasInterrupted: false)
+        job.status = .running
+        job.wasInterrupted = false
+        job.lastError = nil
+        await launchWorker(for: job)
+    }
+
+    public func pauseJob() async {
+        workerTask?.cancel()
+        workerTask = nil
+        releaseSleepAssertion()
+        cleanupTempMaintenanceFiles()
+
+        if var job = try? database.fetchActiveMaintenanceJob() {
+            try? database.resetInProgressMaintenanceItems(jobID: job.id)
+            // Persist manifest & drain safely verified old chunks for items already finished before pause
+            await flushPendingDeletesWithManifest(job: job)
+            try? database.updateMaintenanceJobStatus(jobID: job.id, status: .paused, lastError: nil, wasInterrupted: false)
+            if let refreshed = try? database.fetchActiveMaintenanceJob() {
+                job = refreshed
+            } else {
+                job.status = .paused
+            }
+            let snap = MaintenanceProgressSnapshot(
+                job: job,
+                currentFileName: nil,
+                currentPhase: .idle,
+                currentFileFraction: 0,
+                statusDetail: nil
+            )
+            activeSnapshot = snap
+            await emitSnapshot(snap)
+        }
+
+        if let onResumeMirrors {
+            await onResumeMirrors()
+        }
+    }
+
+    public func cancelJob() async {
+        workerTask?.cancel()
+        workerTask = nil
+        releaseSleepAssertion()
+        cleanupTempMaintenanceFiles()
+
+        if let job = try? database.fetchActiveMaintenanceJob() {
+            try? database.resetInProgressMaintenanceItems(jobID: job.id)
+            // Always commit manifest for work ALREADY completed so zero finished files are lost!
+            await flushPendingDeletesWithManifest(job: job)
+            try? database.deleteMaintenanceJob(jobID: job.id)
+        }
+
+        activeSnapshot = nil
+        await emitSnapshot(nil)
+        if let onResumeMirrors {
+            await onResumeMirrors()
+        }
+    }
+
+    /// Invoked on `applicationShouldTerminate` so the app shuts down cleanly within its timeout
+    /// while preserving the exact SQLite checkpoint for seamless resume on next launch.
+    public func shutdownForAppTermination() async {
+        workerTask?.cancel()
+        workerTask = nil
+        releaseSleepAssertion()
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        cleanupTempMaintenanceFiles()
+
+        if let job = try? database.fetchActiveMaintenanceJob(),
+           job.status == .running || job.status == .waitingNetwork {
+            try? database.resetInProgressMaintenanceItems(jobID: job.id)
+            try? database.updateMaintenanceJobStatus(jobID: job.id, status: .paused, lastError: nil, wasInterrupted: true)
+        }
+    }
+
+    // MARK: - Core Worker Loop
+
+    private func launchWorker(for initialJob: MaintenanceJobRecord) async {
+        if let onPauseMirrors {
+            await onPauseMirrors()
+        }
+        acquireSleepAssertion()
+
+        let initialSnap = MaintenanceProgressSnapshot(
+            job: initialJob,
+            currentFileName: nil,
+            currentPhase: .inspecting,
+            currentFileFraction: 0,
+            statusDetail: nil
+        )
+        activeSnapshot = initialSnap
+        await emitSnapshot(initialSnap)
+
+        workerTask = Task(priority: .utility) { [weak self] in
+            await self?.runLoop(jobID: initialJob.id)
+        }
+    }
+
+    private func runLoop(jobID: String) async {
+        var processedSinceManifestCommit = 0
+        var lastCommitAt = Date()
+        var networkRetryAttempt = 0
+
+        defer {
+            releaseSleepAssertion()
+            cleanupTempMaintenanceFiles()
+            workerTask = nil
+        }
+
+        while !Task.isCancelled {
+            guard let job = try? database.fetchActiveMaintenanceJob(jobID: jobID) else {
+                activeSnapshot = nil
+                await emitSnapshot(nil)
+                if let onResumeMirrors { await onResumeMirrors() }
+                return
+            }
+
+            // Wait cleanly whenever macOS reports no internet connectivity
+            if !isNetworkReachable {
+                try? database.updateMaintenanceJobStatus(jobID: jobID, status: .waitingNetwork, lastError: nil, wasInterrupted: false)
+                var waitingJob = job
+                waitingJob.status = .waitingNetwork
+                await emitSnapshot(MaintenanceProgressSnapshot(
+                    job: waitingJob,
+                    currentFileName: nil,
+                    currentPhase: .waitingNetwork,
+                    currentFileFraction: 0,
+                    statusDetail: L10n.tr("maint.waitingNetwork")
+                ))
+                let waitSecs = StorageMaintenancePolicy.nextBackoffSeconds(attempt: networkRetryAttempt)
+                networkRetryAttempt += 1
+                try? await Task.sleep(for: .seconds(waitSecs))
+                continue
+            }
+
+            if job.status == .waitingNetwork {
+                try? database.updateMaintenanceJobStatus(jobID: jobID, status: .running, lastError: nil, wasInterrupted: false)
+                networkRetryAttempt = 0
+            }
+
+            guard let item = try? database.claimNextPendingMaintenanceItem(jobID: jobID) else {
+                // All items processed! Flush final manifest v2 & safe deferred old-chunk cleanup.
+                var doneJob = job
+                await emitSnapshot(MaintenanceProgressSnapshot(
+                    job: doneJob,
+                    currentFileName: nil,
+                    currentPhase: .committing,
+                    currentFileFraction: 1.0,
+                    statusDetail: L10n.tr("maint.committingManifest")
+                ))
+                await flushPendingDeletesWithManifest(job: doneJob)
+                try? database.updateMaintenanceJobStatus(jobID: jobID, status: .completed, lastError: nil, wasInterrupted: false)
+                if let refreshed = try? database.fetchActiveMaintenanceJob(jobID: jobID) {
+                    doneJob = refreshed
+                } else {
+                    doneJob.status = .completed
+                }
+                try? database.deleteMaintenanceJob(jobID: jobID)
+                activeSnapshot = nil
+                await emitSnapshot(nil)
+                await registrar.signalChanges()
+                if let onResumeMirrors { await onResumeMirrors() }
+                if let onMaintenanceCompleted { await onMaintenanceCompleted(doneJob) }
+                return
+            }
+
+            do {
+                let outcome = try await processSingleItem(item: item, job: job)
+                networkRetryAttempt = 0
+
+                let updatedJob = (try? database.completeMaintenanceItem(
+                    jobID: jobID,
+                    fileID: item.fileID,
+                    status: outcome.status,
+                    errorMessage: outcome.errorMessage
+                )) ?? job
+
+                if outcome.status == .done {
+                    processedSinceManifestCommit += 1
+                }
+
+                await emitSnapshot(MaintenanceProgressSnapshot(
+                    job: updatedJob,
+                    currentFileName: item.fileName,
+                    currentPhase: .inspecting,
+                    currentFileFraction: 1.0,
+                    statusDetail: nil
+                ))
+
+                // Periodic manifest v2 checkpoint + safe cleanup every 10 files or 30 seconds
+                if processedSinceManifestCommit >= 10 || (processedSinceManifestCommit > 0 && Date().timeIntervalSince(lastCommitAt) >= 30) {
+                    await emitSnapshot(MaintenanceProgressSnapshot(
+                        job: updatedJob,
+                        currentFileName: nil,
+                        currentPhase: .committing,
+                        currentFileFraction: 1.0,
+                        statusDetail: L10n.tr("maint.committingManifest")
+                    ))
+                    await flushPendingDeletesWithManifest(job: updatedJob)
+                    processedSinceManifestCommit = 0
+                    lastCommitAt = Date()
+                }
+
+                // Gentle Telegram rate-limit pacing between files (350ms)
+                try? await Task.sleep(for: .milliseconds(350))
+            } catch is CancellationError {
+                try? database.resetInProgressMaintenanceItems(jobID: jobID)
+                return
+            } catch {
+                let msg = error.localizedDescription
+
+                // 1. Handle Telegram FLOOD_WAIT cleanly with live countdown & retry same file!
+                if let floodSecs = StorageMaintenancePolicy.parseFloodWaitSeconds(from: msg) {
+                    try? database.resetInProgressMaintenanceItems(jobID: jobID)
+                    for remaining in stride(from: floodSecs, through: 1, by: -1) {
+                        if Task.isCancelled { return }
+                        await emitSnapshot(MaintenanceProgressSnapshot(
+                            job: job,
+                            currentFileName: item.fileName,
+                            currentPhase: .waitingFloodLimit,
+                            currentFileFraction: 0,
+                            statusDetail: L10n.tr("maint.floodWait", Int64(remaining))
+                        ))
+                        try? await Task.sleep(for: .seconds(1))
+                    }
+                    continue
+                }
+
+                // 2. Handle transient network drop cleanly -> enter waitingNetwork & retry automatically!
+                if !isNetworkReachable || StorageMaintenancePolicy.isTransientNetworkError(msg) {
+                    try? database.resetInProgressMaintenanceItems(jobID: jobID)
+                    try? database.updateMaintenanceJobStatus(jobID: jobID, status: .waitingNetwork, lastError: msg, wasInterrupted: false)
+                    var waitingJob = job
+                    waitingJob.status = .waitingNetwork
+                    waitingJob.lastError = msg
+                    await emitSnapshot(MaintenanceProgressSnapshot(
+                        job: waitingJob,
+                        currentFileName: item.fileName,
+                        currentPhase: .waitingNetwork,
+                        currentFileFraction: 0,
+                        statusDetail: L10n.tr("maint.waitingNetwork")
+                    ))
+                    let backoff = StorageMaintenancePolicy.nextBackoffSeconds(attempt: networkRetryAttempt)
+                    networkRetryAttempt += 1
+                    try? await Task.sleep(for: .seconds(backoff))
+                    continue
+                }
+
+                // 3. Fatal missing encryption key -> pause entire job immediately so user can import key!
+                if error is KeychainVaultError {
+                    try? database.resetInProgressMaintenanceItems(jobID: jobID)
+                    try? database.updateMaintenanceJobStatus(jobID: jobID, status: .paused, lastError: msg, wasInterrupted: false)
+                    if let pausedJob = try? database.fetchActiveMaintenanceJob(jobID: jobID) {
+                        let snap = MaintenanceProgressSnapshot(
+                            job: pausedJob,
+                            currentFileName: nil,
+                            currentPhase: .idle,
+                            currentFileFraction: 0,
+                            statusDetail: msg
+                        )
+                        activeSnapshot = snap
+                        await emitSnapshot(snap)
+                    }
+                    if let onResumeMirrors { await onResumeMirrors() }
+                    return
+                }
+
+                // 4. Per-file non-transient error (e.g., deleted upstream or corrupt file) -> mark failed and keep going!
+                let updatedJob = (try? database.completeMaintenanceItem(
+                    jobID: jobID,
+                    fileID: item.fileID,
+                    status: .failed,
+                    errorMessage: msg
+                )) ?? job
+                await emitSnapshot(MaintenanceProgressSnapshot(
+                    job: updatedJob,
+                    currentFileName: item.fileName,
+                    currentPhase: .inspecting,
+                    currentFileFraction: 0,
+                    statusDetail: msg
+                ))
+            }
+        }
+    }
+
+    private func processSingleItem(
+        item: MaintenanceJobItemRecord,
+        job: MaintenanceJobRecord
+    ) async throws -> (status: MaintenanceItemStatus, errorMessage: String?) {
+        guard let file = try database.fetchFile(id: item.fileID), file.deletedAt == nil else {
+            return (.skipped, nil)
+        }
+
+        // Re-check idempotency (in case file was already converted before pause/resume)
+        switch job.operation {
+        case .encryptAll:
+            if file.isEncrypted { return (.skipped, nil) }
+        case .decryptAll:
+            if !file.isEncrypted { return (.skipped, nil) }
+        case .reformatStorage:
+            break
+        }
+
+        let existingChunks = try database.fetchChunks(fileID: file.id).sorted { $0.partIndex < $1.partIndex }
+        guard !existingChunks.isEmpty else {
+            return (.skipped, nil)
+        }
+
+        // Step 1: Safety inspection on every Telegram chunk message — protects user texts & forwarded posts!
+        await emitSnapshot(MaintenanceProgressSnapshot(
+            job: job,
+            currentFileName: file.name,
+            currentPhase: .inspecting,
+            currentFileFraction: 0.05,
+            statusDetail: nil
+        ))
+        var safetyInfos: [TelegramMessageSafetyInfo] = []
+        safetyInfos.reserveCapacity(existingChunks.count)
+        for chunk in existingChunks {
+            try Task.checkCancellation()
+            if let info = await tdlib.inspectMessageSafety(chatID: chunk.chatID, messageID: chunk.messageID) {
+                safetyInfos.append(info)
+            }
+        }
+        if !safetyInfos.isEmpty && !StorageMaintenancePolicy.canModifyFile(chunkSafetyList: safetyInfos) {
+            // Protected forwarded message or non-file text message -> strictly skip!
+            return (.skipped, L10n.tr("maint.skippedProtected"))
+        }
+
+        // Step 2: Download & decrypt/reassemble plaintext into isolated temp staging file
+        let stagingURL = paths.tempDirectory.appendingPathComponent("maint-\(UUID().uuidString).bin", isDirectory: false)
+        defer { try? FileManager.default.removeItem(at: stagingURL) }
+
+        let targetEncrypt: Bool
+        switch job.operation {
+        case .encryptAll: targetEncrypt = true
+        case .decryptAll: targetEncrypt = false
+        case .reformatStorage: targetEncrypt = job.options.applyEncryption
+        }
+
+        let activeKey: SymmetricKey? = targetEncrypt ? (try? KeychainVault().loadMasterKey()) : nil
+        if targetEncrypt && activeKey == nil {
+            throw KeychainVaultError.keyNotFound
+        }
+
+        try Task.checkCancellation()
+        _ = try await transferEngine.downloadFileForMaintenance(file: file, destinationURL: stagingURL) { [weak self] done, total in
+            let frac = total > 0 ? min(0.5, (Double(done) / Double(total)) * 0.5) : 0.25
+            Task(priority: .utility) { [weak self] in
+                await self?.emitFileProgress(job: job, fileName: file.name, phase: .downloading, fraction: frac)
+            }
+        }
+
+        // Step 3: Upload uniform Folded v2 chunks (encrypted or plaintext) bound to same file.id
+        try Task.checkCancellation()
+        let uploaded = try await transferEngine.uploadTransformedFileChunks(
+            sourceURL: stagingURL,
+            fileID: file.id,
+            storageChatID: job.storageChatID,
+            targetChunkSize: job.options.targetChunkSize,
+            encrypt: targetEncrypt,
+            masterKey: activeKey
+        ) { [weak self] done, total in
+            let frac = 0.5 + (total > 0 ? min(0.48, (Double(done) / Double(total)) * 0.48) : 0.25)
+            Task(priority: .utility) { [weak self] in
+                await self?.emitFileProgress(job: job, fileName: file.name, phase: .uploading, fraction: frac)
+            }
+        }
+
+        // Step 4: Atomically update SQLite `files` + `chunks` in-place (preserving folders, names, versions, canonicalRootID!)
+        try Task.checkCancellation()
+        let oldChunks = try database.replaceFileChunksInPlace(
+            fileID: file.id,
+            newChunks: uploaded.chunks,
+            newChunkSize: job.options.targetChunkSize,
+            newSHA256: uploaded.sha256,
+            isEncrypted: targetEncrypt,
+            encryptionVersion: targetEncrypt ? 1 : 0,
+            fileSaltHex: uploaded.fileSaltHex,
+            clearExternalFlag: true
+        )
+
+        // Invalidate stale local SSD cache entry for this file so next open fetches cleanly
+        await cacheManager.removeCachedFile(fileID: file.id)
+
+        // Queue old chunk messages for safe deferred deletion AFTER manifest v2 commits to Telegram!
+        let pendingEntries = oldChunks.map { chunk in
+            MaintenancePendingDelete(
+                chatID: chunk.chatID,
+                messageID: chunk.messageID,
+                isExternal: file.isExternal
+            )
+        }
+        try? database.enqueueMaintenancePendingDeletes(jobID: job.id, entries: pendingEntries)
+        return (.done, nil)
+    }
+
+    /// Publishes an updated `FoldedManifestV2` to Telegram FIRST; ONLY after Telegram confirms the new manifest,
+    /// deletes unreferenced old chunk messages that pass EVERY single safety gate (never texts, never forwards,
+    /// never personal captions, never refcounted chunks, and external originals only with explicit opt-in!).
+    private func flushPendingDeletesWithManifest(job: MaintenanceJobRecord) async {
+        do {
+            try await manifestSync.pushManifestNow()
+        } catch {
+            // Manifest failed to push (e.g. offline) -> DO NOT delete any old Telegram chunk messages!
+            return
+        }
+
+        let pending = (try? database.listMaintenancePendingDeletes(jobID: job.id)) ?? []
+        guard !pending.isEmpty else { return }
+
+        var groupedToDelete: [Int64: [Int64]] = [:]
+        var handled: [MaintenancePendingDelete] = []
+
+        for entry in pending {
+            let refCount = (try? database.countChunkReferences(chatID: entry.chatID, messageID: entry.messageID)) ?? 1
+            if refCount > 0 {
+                // Still referenced by another file or historical version -> keep intact & clear from queue
+                handled.append(entry)
+                continue
+            }
+            guard let safety = await tdlib.inspectMessageSafety(chatID: entry.chatID, messageID: entry.messageID) else {
+                handled.append(entry)
+                continue
+            }
+            let canDelete = StorageMaintenancePolicy.canSafelyDeleteOriginalMessage(
+                info: safety,
+                isExternalFile: entry.isExternal,
+                allowDeleteExternalOriginals: job.options.deleteExternalOriginals,
+                remainingChunkRefCount: refCount,
+                manifestCommitted: true
+            )
+            if canDelete {
+                groupedToDelete[entry.chatID, default: []].append(entry.messageID)
+            }
+            handled.append(entry)
+        }
+
+        for (chatID, msgIDs) in groupedToDelete where !msgIDs.isEmpty {
+            // Batch in groups of 50 to avoid large single-RPC limits
+            for start in stride(from: 0, to: msgIDs.count, by: 50) {
+                let slice = Array(msgIDs[start..<min(start + 50, msgIDs.count)])
+                try? await tdlib.deleteMessages(chatID: chatID, messageIDs: slice)
+            }
+        }
+
+        try? database.clearMaintenancePendingDeletes(jobID: job.id, entries: handled)
+    }
+
+    // MARK: - Helpers (Progress, Sleep Assertion, Network Monitor, Temp Sweep)
+
+    private var lastProgressEmitAt: CFAbsoluteTime = 0
+
+    private func emitFileProgress(
+        job: MaintenanceJobRecord,
+        fileName: String,
+        phase: MaintenanceStepPhase,
+        fraction: Double
+    ) async {
+        let now = CFAbsoluteTimeGetCurrent()
+        guard now - lastProgressEmitAt >= 0.25 else { return }
+        lastProgressEmitAt = now
+        let snap = MaintenanceProgressSnapshot(
+            job: job,
+            currentFileName: fileName,
+            currentPhase: phase,
+            currentFileFraction: fraction,
+            statusDetail: nil
+        )
+        activeSnapshot = snap
+        if let onProgressChanged {
+            await onProgressChanged(snap)
+        }
+    }
+
+    private func emitSnapshot(_ snap: MaintenanceProgressSnapshot?) async {
+        activeSnapshot = snap
+        lastProgressEmitAt = CFAbsoluteTimeGetCurrent()
+        if let onProgressChanged {
+            await onProgressChanged(snap)
+        }
+    }
+
+    private func startNetworkMonitorIfNeeded() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let reachable = (path.status == .satisfied)
+            Task { [weak self] in
+                await self?.setNetworkReachable(reachable)
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "com.folded.cloud.maint.network", qos: .utility))
+        self.pathMonitor = monitor
+    }
+
+    private func setNetworkReachable(_ reachable: Bool) {
+        self.isNetworkReachable = reachable
+    }
+
+    private func acquireSleepAssertion() {
+        guard sleepAssertion == nil else { return }
+        sleepAssertion = ProcessInfo.processInfo.beginActivity(
+            options: [.idleSystemSleepDisabled, .suddenTerminationDisabled],
+            reason: "Folded Cloud storage maintenance in progress"
+        )
+    }
+
+    private func releaseSleepAssertion() {
+        if let token = sleepAssertion {
+            ProcessInfo.processInfo.endActivity(token)
+            sleepAssertion = nil
+        }
+    }
+
+    private func cleanupTempMaintenanceFiles() {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(at: paths.tempDirectory, includingPropertiesForKeys: nil) else { return }
+        for url in items where url.lastPathComponent.hasPrefix("maint-") {
+            try? fm.removeItem(at: url)
         }
     }
 }

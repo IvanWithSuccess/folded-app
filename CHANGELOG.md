@@ -3,7 +3,14 @@
 All notable changes to **Folded Cloud (macOS · Swift)** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versioning adheres to [Semantic Versioning](https://semver.org/).
 
-## [2.0.10] — 2026-12-31
+## [2.1.0] — 2026-12-31
+
+### Added
+- **Manifest v2 Upgrade & Rebuild:** Added an optional **Format & Maintenance** section in *Settings → Storage* showing manifest health (`v2` vs legacy `v1`) with one-click manifest pull-merge/rebuild and explicit opt-in cleanup of archived `#folded_manifest` v1 messages.
+- **Bulk Cloud Encryption & Decryption:** Added **Bulk Encryption Maintenance** in *Settings → Encryption* to inspect open vs encrypted file counts/sizes and encrypt unencrypted files (AES-256-GCM) or decrypt encrypted files across the cloud hub, with optional historical version coverage.
+- **Unified Storage Format Migration (`CloudMaintenanceEngine`):** Added an interactive maintenance wizard in *Settings → Storage* to normalize legacy `v1`/missing-SHA files, non-forwarded external Telegram files, and mismatched chunk-size files into uniform Folded v2 chunks — smartly skipping small single-chunk files that do not need re-splitting.
+- **Crash-Resumable, Network-Aware Maintenance Checkpoints (`v8_maintenance_jobs`):** Persists per-file progress and deferred cleanup queues in SQLite so sudden disconnects, Mac sleep/battery loss, app quits, or manual pauses never lose data and resume cleanly from the exact next file. Automatically pauses mirror sync during runs, handles Telegram `FLOOD_WAIT` limits and `NWPathMonitor` offline recovery, prevents idle Mac sleep while active, and shows clear pre-flight traffic & temporary-limitation notices.
+- **Strict Non-Interference Safety Gates & Lean 4 Proofs (`StorageMaintenance.lean`):** Formally verified 11 new Lean 4 theorems (70 total machine-checked proofs with zero `sorry`/axioms) guaranteeing that plain text messages, forwarded posts (`forwardInfo != nil`), personal captions, refcounted chunks, and uncommitted-manifest originals are never modified or deleted.
 
 ### Changed
 - **Unified Apple System Settings Design for Mirrors Tab (`MirrorsView`):** Rebuilt the Mirrors tab to share the exact same centered `660pt` layout, `SettingsGroup` rounded card (`cornerRadius: 12`), `28×28` gradient SF Symbol tiles, inset row dividers, and section header/footer typography as the General, Storage, and Encryption tabs — replacing the stacked sub-header, scattered pill badges, and blue link rows with a clean inline status indicator, `Versions…` button, toggle switch, and compact `⋯` actions menu. Also displays friendly folder names such as `iCloud Drive` instead of raw container IDs like `com~apple~CloudDocs`.

@@ -937,6 +937,168 @@ public actor TransferEngine {
         }
     }
 
+    // MARK: - Low-Footprint Maintenance Helpers (Download / Transform / Upload)
+
+    /// Downloads & decrypts a file directly to `destinationURL` using sequential low-SSD streaming
+    /// without polluting `cache/` or user-facing Menu Bar transfer items.
+    public func downloadFileForMaintenance(
+        file: FileRecord,
+        destinationURL: URL,
+        onProgress: (@Sendable (Int64, Int64) -> Void)? = nil
+    ) async throws -> URL {
+        // Fast path: if already cached locally, copy straight to staging without network traffic!
+        if let cached = await cacheManager.cachedFileURL(for: file.id) {
+            try? FileManager.default.removeItem(at: destinationURL)
+            try FileManager.default.copyItem(at: cached, to: destinationURL)
+            onProgress?(file.size, file.size)
+            return destinationURL
+        }
+
+        let chunks = try database.fetchChunks(fileID: file.id).sorted { $0.partIndex < $1.partIndex }
+        guard !chunks.isEmpty else {
+            throw TDLibServiceError.downloadFailed(L10n.tr("transfer.err.noChunks"))
+        }
+
+        // Preflight disk-space check (always sequential 1-chunk-at-a-time footprint)
+        let chunkSizes = chunks.map { max($0.storedSize, $0.plainSize) }
+        let requiredBytes = DiskSpaceGuard.requiredDownloadBytes(
+            fileSize: file.size,
+            chunkStoredSizes: chunkSizes,
+            sequentialStreaming: true
+        )
+        if let avail = DiskSpaceGuard.availableBytes(at: destinationURL), avail < requiredBytes {
+            _ = try? await cacheManager.evictAtLeast(bytesNeeded: requiredBytes - avail)
+            if let freshAvail = DiskSpaceGuard.availableBytes(at: destinationURL), freshAvail < requiredBytes {
+                let needStr = ByteCountFormatter.string(fromByteCount: requiredBytes, countStyle: .file)
+                let availStr = ByteCountFormatter.string(fromByteCount: freshAvail, countStyle: .file)
+                throw TDLibServiceError.downloadFailed(
+                    L10n.tr("transfer.err.insufficientDiskSpace", needStr, availStr)
+                )
+            }
+        }
+
+        var activeMasterKey = masterKey
+        if file.isEncrypted && activeMasterKey == nil {
+            if let loaded = try? KeychainVault().loadMasterKey() {
+                self.masterKey = loaded
+                activeMasterKey = loaded
+            }
+        }
+        if file.isEncrypted && activeMasterKey == nil {
+            throw KeychainVaultError.keyNotFound
+        }
+
+        try await runSequentialStreamingDownload(
+            chunks: chunks,
+            destinationURL: destinationURL,
+            isEncrypted: file.isEncrypted,
+            masterKey: activeMasterKey,
+            expectedPlainSHA256: file.sha256,
+            tdPriority: TransferPriority.background.rawValue,
+            fileSize: file.size,
+            taskID: "",
+            startedAt: Date(),
+            onProgress: onProgress
+        )
+        return destinationURL
+    }
+
+    /// Uploads a staged plaintext file as uniform Folded v2 chunks (optionally encrypted with AES-256-GCM)
+    /// bound to the existing `fileID` so Finder identity & version chains remain 100% stable.
+    /// Automatically deletes any partial Telegram chunk messages if cancelled or interrupted mid-upload!
+    public func uploadTransformedFileChunks(
+        sourceURL: URL,
+        fileID: String,
+        storageChatID: Int64,
+        targetChunkSize: Int64,
+        encrypt: Bool,
+        masterKey overrideKey: SymmetricKey?,
+        onProgress: (@Sendable (Int64, Int64) -> Void)? = nil
+    ) async throws -> (chunks: [ChunkRecord], fileSaltHex: String?, sha256: String) {
+        let activeKey: SymmetricKey?
+        if encrypt {
+            if let overrideKey {
+                activeKey = overrideKey
+            } else if let current = masterKey {
+                activeKey = current
+            } else if let loaded = try? KeychainVault().loadMasterKey() {
+                self.masterKey = loaded
+                activeKey = loaded
+            } else {
+                throw KeychainVaultError.keyNotFound
+            }
+        } else {
+            activeKey = nil
+        }
+
+        let (totalSize, plainSHA) = try await Task.detached(priority: .utility) { () throws -> (Int64, String) in
+            let attrs = try FileManager.default.attributesOfItem(atPath: sourceURL.path)
+            let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+            let sha = try StreamChunker.computeSHA256(of: sourceURL)
+            return (size, sha)
+        }.value
+
+        let fileSalt = encrypt ? CryptoEngine.generateFileSalt() : nil
+        let plan = StreamChunker.planChunks(totalSize: totalSize, maxChunkSize: max(1, targetChunkSize))
+        let tempDir = paths.tempDirectory
+        let td = self.tdlib
+
+        var uploadedChunks: [ChunkRecord] = []
+        uploadedChunks.reserveCapacity(plan.count)
+        var cumulativeBytes: Int64 = 0
+
+        do {
+            for planItem in plan {
+                try Task.checkCancellation()
+                let prepared = try await Task.detached(priority: .utility) {
+                    try StreamChunker.prepareChunk(
+                        sourceURL: sourceURL,
+                        fileID: fileID,
+                        plan: planItem,
+                        tempDirectory: tempDir,
+                        masterKey: activeKey,
+                        fileSalt: fileSalt
+                    )
+                }.value
+                defer { try? FileManager.default.removeItem(at: prepared.tempFileURL) }
+
+                let baseDone = cumulativeBytes
+                let uploaded = try await td.uploadDocument(
+                    chatID: storageChatID,
+                    localURL: prepared.tempFileURL,
+                    caption: "FOLDED|v2|\(fileID)|p\(planItem.partIndex)"
+                ) { sent, _ in
+                    let clamped = min(baseDone + min(sent, prepared.storedSize), max(1, totalSize))
+                    onProgress?(clamped, max(1, totalSize))
+                }
+
+                cumulativeBytes += prepared.plainSize
+                uploadedChunks.append(
+                    ChunkRecord(
+                        fileID: fileID,
+                        chunkID: prepared.chunkID,
+                        chatID: uploaded.chatID,
+                        messageID: uploaded.messageID,
+                        tdFileID: uploaded.remoteFileID,
+                        partIndex: planItem.partIndex,
+                        plainSize: prepared.plainSize,
+                        storedSize: prepared.storedSize,
+                        sha256: prepared.sha256
+                    )
+                )
+            }
+            onProgress?(totalSize, totalSize)
+            return (uploadedChunks, fileSalt?.hexString, plainSHA)
+        } catch {
+            // Roll back any partially uploaded new chunks from this aborted attempt so zero orphan messages remain
+            let partialMsgIDs = uploadedChunks.map(\.messageID).filter { $0 != 0 }
+            if !partialMsgIDs.isEmpty {
+                try? await td.deleteMessages(chatID: storageChatID, messageIDs: partialMsgIDs)
+            }
+            throw error
+        }
+    }
+
     private func updateProgress(taskID: String, completed: Int64, total: Int64, startedAt: Date) {
         guard let existing = tasks[taskID], existing.status == .running else { return }
         let elapsed = max(0.1, Date().timeIntervalSince(startedAt))

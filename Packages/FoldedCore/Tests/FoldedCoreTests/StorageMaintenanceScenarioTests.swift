@@ -1,0 +1,313 @@
+import Foundation
+import Testing
+@testable import FoldedCore
+
+@Suite("Storage Maintenance, Bulk E2EE & Crash Recovery Scenario Tests")
+struct StorageMaintenanceScenarioTests {
+
+    private func makeTempDB() throws -> (DatabaseManager, URL) {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("folded-maint-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let db = try DatabaseManager(url: dir.appendingPathComponent("test.sqlite"))
+        return (db, dir)
+    }
+
+    @Test("Storage audit accurately classifies encrypted, open, legacy/v1, external, multi-chunk, and trashed files")
+    func storageAuditClassification() {
+        let chatID: Int64 = -1001234567890
+        let target500MB: Int64 = 500 * 1024 * 1024
+        let gb19: Int64 = 1900 * 1024 * 1024
+
+        let fCleanEnc = FileRecord(
+            id: "f-enc", name: "secret.pdf", size: 10_000, chunkSize: gb19,
+            sha256: "aaa", storageChatID: chatID, isEncrypted: true, encryptionVersion: 1
+        )
+        let fLegacyNoSHA = FileRecord(
+            id: "f-v1", name: "legacy.zip", size: 2_000_000, chunkSize: gb19,
+            sha256: nil, storageChatID: chatID, isEncrypted: false, isExternal: false
+        )
+        let fExternal = FileRecord(
+            id: "f-ext", name: "Photo_1.jpg", size: 500_000, chunkSize: gb19,
+            sha256: nil, storageChatID: chatID, isEncrypted: false, isExternal: true
+        )
+        let fBigNeedsSplit = FileRecord(
+            id: "f-big", name: "movie.mkv", size: 900 * 1024 * 1024, chunkSize: gb19,
+            sha256: "bbb", storageChatID: chatID, isEncrypted: false
+        )
+        let fSmallSingle = FileRecord(
+            id: "f-small", name: "note.txt", size: 4096, chunkSize: gb19,
+            sha256: "ccc", storageChatID: chatID, isEncrypted: false
+        )
+        let fTrashed = FileRecord(
+            id: "f-trash", name: "old.bin", size: 9999, chunkSize: gb19,
+            sha256: nil, storageChatID: chatID, deletedAt: 1_700_000_000
+        )
+        let fOldVersion = FileRecord(
+            id: "f-hist", name: "secret.pdf", size: 8000, chunkSize: gb19,
+            sha256: "ddd", storageChatID: chatID, isEncrypted: false, isCurrentVersion: false, versionOf: "f-enc", versionNumber: 1
+        )
+
+        let files = [fCleanEnc, fLegacyNoSHA, fExternal, fBigNeedsSplit, fSmallSingle, fTrashed, fOldVersion]
+        let counts: [String: Int] = [
+            "f-enc": 1, "f-v1": 1, "f-ext": 1, "f-big": 1, "f-small": 1, "f-trash": 1, "f-hist": 1
+        ]
+
+        let audit = StorageMaintenancePolicy.audit(
+            files: files,
+            chunkCounts: counts,
+            targetChunkSize: target500MB,
+            hasLegacyV1Manifest: true
+        )
+
+        #expect(audit.hasLegacyV1Manifest == true)
+        #expect(audit.totalActiveFiles == 5) // excludes trashed & old historical version
+        #expect(audit.encryptedFiles == 1)
+        #expect(audit.unencryptedFiles == 4)
+        #expect(audit.externalFiles == 1)
+        #expect(audit.legacyOrNoSHAFiles == 1) // external files are counted separately, not double-counted as legacy
+        #expect(audit.nonMatchingChunkSizeFiles == 1) // ONLY fBigNeedsSplit (> 500 MB), NOT the 4 KB fSmallSingle!
+        #expect(audit.historicalVersionFiles == 1)
+    }
+
+    @Test("Smart re-chunking skips small single-chunk files and selects oversized or multi-chunk mismatches")
+    func smartRechunkingPolicy() {
+        let mb500: Int64 = 500 * 1024 * 1024
+        let gb19: Int64 = 1900 * 1024 * 1024
+        let gb39: Int64 = 3900 * 1024 * 1024
+
+        let smallFile = FileRecord(id: "s", name: "a.jpg", size: 200_000, chunkSize: gb19, sha256: "x", storageChatID: 1)
+        let bigFile = FileRecord(id: "b", name: "b.mov", size: 800 * 1024 * 1024, chunkSize: gb19, sha256: "y", storageChatID: 1)
+        let multiChunkFile = FileRecord(id: "m", name: "c.iso", size: 1200 * 1024 * 1024, chunkSize: mb500, sha256: "z", storageChatID: 1)
+
+        // Shrinking preset to 500 MB: 200 KB single-chunk file does NOT need re-chunking; 800 MB file DOES!
+        #expect(StorageMaintenancePolicy.needsRechunking(file: smallFile, chunkCount: 1, targetChunkSize: mb500) == false)
+        #expect(StorageMaintenancePolicy.needsRechunking(file: bigFile, chunkCount: 1, targetChunkSize: mb500) == true)
+
+        // Enlarging preset to 3.9 GB: 3-chunk 500 MB file CAN be consolidated; 1-chunk small file does NOT!
+        #expect(StorageMaintenancePolicy.needsRechunking(file: multiChunkFile, chunkCount: 3, targetChunkSize: gb39) == true)
+        #expect(StorageMaintenancePolicy.needsRechunking(file: smallFile, chunkCount: 1, targetChunkSize: gb39) == false)
+    }
+
+    @Test("Safety gate strictly protects text messages, forwarded posts, personal captions, refcounted chunks, and uncommitted manifests")
+    func messageDeletionSafetyGate() {
+        let foldedChunk = TelegramMessageSafetyInfo(
+            isMediaOrDocument: true, isForwarded: false, hasPersonalCaption: false, isFoldedSystemChunk: true
+        )
+        let plainText = TelegramMessageSafetyInfo(
+            isMediaOrDocument: false, isForwarded: false, hasPersonalCaption: false, isFoldedSystemChunk: false
+        )
+        let forwardedMedia = TelegramMessageSafetyInfo(
+            isMediaOrDocument: true, isForwarded: true, hasPersonalCaption: false, isFoldedSystemChunk: false
+        )
+        let captionedDoc = TelegramMessageSafetyInfo(
+            isMediaOrDocument: true, isForwarded: false, hasPersonalCaption: true, isFoldedSystemChunk: false
+        )
+        let cleanExternalDoc = TelegramMessageSafetyInfo(
+            isMediaOrDocument: true, isForwarded: false, hasPersonalCaption: false, isFoldedSystemChunk: false
+        )
+
+        // Modification guard: text & forwarded posts are NEVER modified
+        #expect(StorageMaintenancePolicy.canModifyFile(chunkSafetyList: [foldedChunk]) == true)
+        #expect(StorageMaintenancePolicy.canModifyFile(chunkSafetyList: [cleanExternalDoc]) == true)
+        #expect(StorageMaintenancePolicy.canModifyFile(chunkSafetyList: [plainText]) == false)
+        #expect(StorageMaintenancePolicy.canModifyFile(chunkSafetyList: [forwardedMedia]) == false)
+        #expect(StorageMaintenancePolicy.canModifyFile(chunkSafetyList: [foldedChunk, forwardedMedia]) == false)
+        #expect(StorageMaintenancePolicy.canModifyFile(chunkSafetyList: []) == false)
+
+        // Deletion guard: all 6 invariants enforced
+        #expect(StorageMaintenancePolicy.canSafelyDeleteOriginalMessage(
+            info: foldedChunk, isExternalFile: false, allowDeleteExternalOriginals: false, remainingChunkRefCount: 0, manifestCommitted: true
+        ) == true)
+
+        // Uncommitted manifest -> BLOCKED
+        #expect(StorageMaintenancePolicy.canSafelyDeleteOriginalMessage(
+            info: foldedChunk, isExternalFile: false, allowDeleteExternalOriginals: true, remainingChunkRefCount: 0, manifestCommitted: false
+        ) == false)
+
+        // Refcount > 0 -> BLOCKED
+        #expect(StorageMaintenancePolicy.canSafelyDeleteOriginalMessage(
+            info: foldedChunk, isExternalFile: false, allowDeleteExternalOriginals: true, remainingChunkRefCount: 1, manifestCommitted: true
+        ) == false)
+
+        // Plain text -> BLOCKED
+        #expect(StorageMaintenancePolicy.canSafelyDeleteOriginalMessage(
+            info: plainText, isExternalFile: false, allowDeleteExternalOriginals: true, remainingChunkRefCount: 0, manifestCommitted: true
+        ) == false)
+
+        // Forwarded media -> BLOCKED
+        #expect(StorageMaintenancePolicy.canSafelyDeleteOriginalMessage(
+            info: forwardedMedia, isExternalFile: true, allowDeleteExternalOriginals: true, remainingChunkRefCount: 0, manifestCommitted: true
+        ) == false)
+
+        // Personal caption -> BLOCKED even if allowDeleteExternalOriginals == true
+        #expect(StorageMaintenancePolicy.canSafelyDeleteOriginalMessage(
+            info: captionedDoc, isExternalFile: true, allowDeleteExternalOriginals: true, remainingChunkRefCount: 0, manifestCommitted: true
+        ) == false)
+
+        // Clean external doc without opt-in -> BLOCKED; with explicit opt-in -> ALLOWED
+        #expect(StorageMaintenancePolicy.canSafelyDeleteOriginalMessage(
+            info: cleanExternalDoc, isExternalFile: true, allowDeleteExternalOriginals: false, remainingChunkRefCount: 0, manifestCommitted: true
+        ) == false)
+        #expect(StorageMaintenancePolicy.canSafelyDeleteOriginalMessage(
+            info: cleanExternalDoc, isExternalFile: true, allowDeleteExternalOriginals: true, remainingChunkRefCount: 0, manifestCommitted: true
+        ) == true)
+    }
+
+    @Test("SQLite v8_maintenance_jobs: checkpoint lifecycle, crash mid-inProgress recovery, and pending delete durability")
+    func sqliteCheckpointCrashRecovery() throws {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let options = MaintenanceOptions(includeVersions: true, includeExternal: false, targetChunkSize: 500 * 1024 * 1024, applyEncryption: true)
+        let job = MaintenanceJobRecord(
+            operation: .encryptAll,
+            status: .running,
+            options: options,
+            storageChatID: 777,
+            totalFiles: 3,
+            totalBytes: 3000
+        )
+        let items = [
+            MaintenanceJobItemRecord(fileID: "f1", fileName: "one.pdf", fileSize: 1000),
+            MaintenanceJobItemRecord(fileID: "f2", fileName: "two.pdf", fileSize: 1000),
+            MaintenanceJobItemRecord(fileID: "f3", fileName: "three.pdf", fileSize: 1000)
+        ]
+        try db.createMaintenanceJob(job, items: items)
+
+        // Claim & finish f1
+        let c1 = try db.claimNextPendingMaintenanceItem()
+        #expect(c1?.fileID == "f1")
+        try db.enqueueMaintenancePendingDeletes(entries: [MaintenancePendingDelete(chatID: 777, messageID: 1001, isExternal: false)])
+        let after1 = try db.completeMaintenanceItem(fileID: "f1", status: .done)
+        #expect(after1?.completedFiles == 1)
+        #expect(after1?.completedBytes == 1000)
+
+        // Claim f2, then SIMULATE SUDDEN POWER LOSS / CRASH while f2 is `inProgress`!
+        let c2 = try db.claimNextPendingMaintenanceItem()
+        #expect(c2?.fileID == "f2")
+        let preCrashCounts = try db.listMaintenanceItemCounts()
+        #expect(preCrashCounts.inProgress == 1)
+        #expect(preCrashCounts.pending == 1)
+
+        // App restarts -> recoverInterruptedMaintenanceJob()
+        let recovered = try db.recoverInterruptedMaintenanceJob()
+        #expect(recovered?.status == .paused)
+        #expect(recovered?.wasInterrupted == true)
+        #expect(recovered?.completedFiles == 1)
+        #expect(recovered?.remainingFiles == 2)
+
+        let postCrashCounts = try db.listMaintenanceItemCounts()
+        #expect(postCrashCounts.inProgress == 0)
+        #expect(postCrashCounts.done == 1)
+        #expect(postCrashCounts.pending == 2)
+
+        // Pending deletes survived the crash untouched so deferred cleanup still runs after manifest push!
+        let pendingDeletes = try db.listMaintenancePendingDeletes()
+        #expect(pendingDeletes == [MaintenancePendingDelete(chatID: 777, messageID: 1001, isExternal: false)])
+
+        // Resuming claims f2 again (never skipping it and never redoing f1!)
+        let resumedNext = try db.claimNextPendingMaintenanceItem()
+        #expect(resumedNext?.fileID == "f2")
+    }
+
+    @Test("replaceFileChunksInPlace preserves identity, folder, version chain, and refcounting across duplicates")
+    func atomicInPlaceChunkReplacement() throws {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let folder = try db.saveFolder(FolderRecord(name: "Work"))
+        let origFile = FileRecord(
+            id: "file-v2",
+            name: "contract.pdf",
+            size: 4096,
+            chunkSize: 1900 * 1024 * 1024,
+            sha256: nil,
+            folderID: folder.id,
+            storageChatID: 555,
+            isEncrypted: false,
+            isExternal: true,
+            isStarred: true,
+            isCurrentVersion: true,
+            versionOf: "file-root",
+            versionNumber: 2,
+            createdAt: 1_700_000_123
+        )
+        let origChunk = ChunkRecord(
+            fileID: origFile.id, chatID: 555, messageID: 9001, tdFileID: "old-td",
+            partIndex: 0, plainSize: 4096, storedSize: 4096
+        )
+        try db.saveFile(origFile, chunks: [origChunk])
+
+        // Also save a second file referencing the SAME Telegram message (simulating zero-copy duplicate)
+        let sibling = FileRecord(
+            id: "file-copy", name: "copy.pdf", size: 4096, chunkSize: 1900 * 1024 * 1024,
+            sha256: "abc", folderID: folder.id, storageChatID: 555, isEncrypted: false
+        )
+        let sharedChunk = ChunkRecord(
+            fileID: sibling.id, chatID: 555, messageID: 9001, tdFileID: "old-td",
+            partIndex: 0, plainSize: 4096, storedSize: 4096
+        )
+        try db.saveFile(sibling, chunks: [sharedChunk])
+
+        let seqBefore = try db.currentChangeSequence()
+
+        // Replace origFile chunks in-place with encrypted chunk 9002
+        let newChunk = ChunkRecord(
+            fileID: origFile.id, chatID: 555, messageID: 9002, tdFileID: "new-enc-td",
+            partIndex: 0, plainSize: 4096, storedSize: 4200, sha256: "chunk-sha"
+        )
+        let returnedOld = try db.replaceFileChunksInPlace(
+            fileID: origFile.id,
+            newChunks: [newChunk],
+            newChunkSize: 500 * 1024 * 1024,
+            newSHA256: "verified-plain-sha",
+            isEncrypted: true,
+            encryptionVersion: 1,
+            fileSaltHex: "deadbeef",
+            clearExternalFlag: true
+        )
+
+        #expect(returnedOld.map(\.messageID) == [9001])
+
+        // Identity, folder, version family, createdAt, isStarred all preserved!
+        let updated = try #require(try db.fetchFile(id: origFile.id))
+        #expect(updated.canonicalRootID == "file-root")
+        #expect(updated.folderID == folder.id)
+        #expect(updated.name == "contract.pdf")
+        #expect(updated.createdAt == 1_700_000_123)
+        #expect(updated.isStarred == true)
+        #expect(updated.versionNumber == 2)
+        #expect(updated.isEncrypted == true)
+        #expect(updated.encryptionVersion == 1)
+        #expect(updated.fileSaltHex == "deadbeef")
+        #expect(updated.isExternal == false)
+        #expect(updated.sha256 == "verified-plain-sha")
+        #expect(updated.changeSeq > seqBefore)
+
+        // Old chunk message 9001 is STILL referenced by sibling -> refcount == 1 -> MUST NOT BE DELETED!
+        let refs = try db.countChunkReferences(chatID: 555, messageID: 9001)
+        #expect(refs == 1)
+    }
+
+    @Test("FloodWait parser, transient network classifier, and exponential backoff behave safely")
+    func networkAndFloodWaitParsing() {
+        #expect(StorageMaintenancePolicy.parseFloodWaitSeconds(from: "Too Many Requests: retry after 42") == 42)
+        #expect(StorageMaintenancePolicy.parseFloodWaitSeconds(from: "FLOOD_WAIT_17") == 17)
+        #expect(StorageMaintenancePolicy.parseFloodWaitSeconds(from: "FLOOD_WAIT_9999") == 600) // clamped
+        #expect(StorageMaintenancePolicy.parseFloodWaitSeconds(from: "Permission denied") == nil)
+
+        #expect(StorageMaintenancePolicy.isTransientNetworkError("The network connection was lost.") == true)
+        #expect(StorageMaintenancePolicy.isTransientNetworkError("Socket reset by peer") == true)
+        #expect(StorageMaintenancePolicy.isTransientNetworkError("HTTP 503 Temporarily Unavailable") == true)
+        #expect(StorageMaintenancePolicy.isTransientNetworkError("Invalid decryption key") == false)
+
+        #expect(StorageMaintenancePolicy.nextBackoffSeconds(attempt: 0) == 3)
+        #expect(StorageMaintenancePolicy.nextBackoffSeconds(attempt: 1) == 6)
+        #expect(StorageMaintenancePolicy.nextBackoffSeconds(attempt: 2) == 12)
+        #expect(StorageMaintenancePolicy.nextBackoffSeconds(attempt: 3) == 24)
+        #expect(StorageMaintenancePolicy.nextBackoffSeconds(attempt: 4) == 30)
+        #expect(StorageMaintenancePolicy.nextBackoffSeconds(attempt: 100) == 30)
+    }
+}
+

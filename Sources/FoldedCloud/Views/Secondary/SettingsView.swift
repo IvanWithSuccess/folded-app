@@ -15,6 +15,8 @@ struct SettingsView: View {
     @State private var confirmLogout: Bool = false
     @State private var confirmResetSettings: Bool = false
     @State private var isLoggingOut: Bool = false
+    @State private var activeMaintenanceSheet: MaintenanceSheetMode? = nil
+    @State private var showManifestRebuildSheet: Bool = false
 
     private var chunkPresets: [(label: String, gb: Double)] {
         let maxGB = (model.userProfile?.isPremium == true) ? 3.9 : 1.9
@@ -114,6 +116,13 @@ struct SettingsView: View {
                 Divider()
             }
 
+            // Active / Paused / Interrupted Cloud Maintenance Banner (Pause / Resume / Cancel)
+            if let maint = model.maintenanceSnapshot {
+                maintenanceProgressBanner(maint)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                Divider()
+            }
+
             // Active Tab Content (Smooth Apple Crossfade + Subtle Depth)
             ZStack {
                 switch model.selectedSettingsTab {
@@ -127,6 +136,7 @@ struct SettingsView: View {
                 case .storage:
                     scrollableTab {
                         storageSection
+                        storageMaintenanceSection
                         resetDefaultsRow
                     }
                     .transition(.opacity.combined(with: .scale(scale: 0.99)))
@@ -136,6 +146,7 @@ struct SettingsView: View {
                 case .security:
                     scrollableTab {
                         encryptionSection
+                        encryptionMaintenanceSection
                     }
                     .transition(.opacity.combined(with: .scale(scale: 0.99)))
                 }
@@ -148,12 +159,15 @@ struct SettingsView: View {
         .frame(minWidth: 760, idealWidth: 790, minHeight: 510, idealHeight: 550)
         .onAppear {
             model.refreshAutostartState()
+            model.refreshStorageFormatAudit(checkRemoteLegacyV1: false)
             Task { await model.refreshFileProviderStatus() }
         }
         .onChange(of: model.selectedSettingsTab) { _, tab in
             if tab == .general {
                 model.refreshAutostartState()
                 Task { await model.refreshFileProviderStatus() }
+            } else if tab == .storage || tab == .security {
+                model.refreshStorageFormatAudit(checkRemoteLegacyV1: tab == .storage)
             }
         }
         .alert(L10n.tr("settings.logoutAlertTitle"), isPresented: $confirmLogout) {
@@ -229,6 +243,14 @@ struct SettingsView: View {
                     model.lastGeneratedRecoveryKey = nil
                 }
             }
+        }
+        .sheet(item: $activeMaintenanceSheet) { sheetMode in
+            StorageMaintenanceSheet(operation: sheetMode.operation)
+                .environment(model)
+        }
+        .sheet(isPresented: $showManifestRebuildSheet) {
+            ManifestRebuildSheet()
+                .environment(model)
         }
     }
 
@@ -798,6 +820,7 @@ struct SettingsView: View {
                     set: { newVal in
                         model.customChunkLimitGB = newVal
                         model.scheduleSavePerformanceSettings(cacheLimitChanged: false)
+                        model.refreshStorageFormatAudit(checkRemoteLegacyV1: false)
                     }
                 )) {
                     ForEach(chunkPresets, id: \.gb) { preset in
@@ -806,6 +829,65 @@ struct SettingsView: View {
                 }
                 .labelsHidden()
                 .frame(width: 170)
+                .disabled(model.isMaintenanceActive)
+            }
+        }
+    }
+
+    // MARK: - Storage Format & Maintenance Section
+
+    private var storageMaintenanceSection: some View {
+        let audit = model.storageFormatAudit
+        let reformatSubtitle: String = {
+            if audit.legacyOrNoSHAFiles == 0 && audit.externalFiles == 0 && audit.nonMatchingChunkSizeFiles == 0 {
+                return L10n.tr("maint.storageSection.reformatClean")
+            }
+            return L10n.tr(
+                "maint.storageSection.reformatSummary",
+                Int64(audit.legacyOrNoSHAFiles),
+                Int64(audit.externalFiles),
+                Int64(audit.nonMatchingChunkSizeFiles)
+            )
+        }()
+
+        return SettingsGroup(
+            title: L10n.tr("maint.storageSection.title"),
+            footer: L10n.tr("maint.storageSection.footer")
+        ) {
+            SettingsRow(
+                icon: "doc.badge.gearshape.fill",
+                iconColor: .blue,
+                title: L10n.tr("maint.storageSection.manifestTitle"),
+                subtitle: audit.hasLegacyV1Manifest
+                    ? L10n.tr("maint.storageSection.manifestLegacyV1")
+                    : L10n.tr("maint.storageSection.manifestUpToDate")
+            ) {
+                Button {
+                    showManifestRebuildSheet = true
+                } label: {
+                    if model.isRebuildingManifest {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Text(L10n.tr("maint.storageSection.manifestBtn"))
+                    }
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.isRebuildingManifest || model.isMaintenanceActive || model.storageChatID == 0)
+            }
+
+            Divider().padding(.leading, 48)
+
+            SettingsRow(
+                icon: "wand.and.stars",
+                iconColor: .purple,
+                title: L10n.tr("maint.storageSection.reformatTitle"),
+                subtitle: reformatSubtitle
+            ) {
+                Button(L10n.tr("maint.storageSection.reformatBtn")) {
+                    activeMaintenanceSheet = MaintenanceSheetMode(operation: .reformatStorage)
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.maintenanceSnapshot != nil || model.storageChatID == 0 || audit.totalActiveFiles == 0)
             }
         }
     }
@@ -829,6 +911,7 @@ struct SettingsView: View {
                 ))
                 .toggleStyle(.switch)
                 .labelsHidden()
+                .disabled(model.isMaintenanceActive)
             }
 
             Divider().padding(.leading, 48)
@@ -882,6 +965,157 @@ struct SettingsView: View {
                 .padding(.vertical, 10)
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
+        }
+    }
+
+    private var encryptionMaintenanceSection: some View {
+        let audit = model.storageFormatAudit
+        let openSize = ByteCountFormatter.string(fromByteCount: audit.unencryptedBytes, countStyle: .file)
+        let encSize = ByteCountFormatter.string(fromByteCount: audit.encryptedBytes, countStyle: .file)
+
+        return SettingsGroup(
+            title: L10n.tr("maint.encSection.title"),
+            footer: L10n.tr("maint.encSection.footer")
+        ) {
+            SettingsRow(
+                icon: "lock.doc.fill",
+                iconColor: .green,
+                title: L10n.tr("maint.encSection.encryptTitle"),
+                subtitle: audit.unencryptedFiles > 0
+                    ? L10n.tr("maint.encSection.encryptSub", L10n.filesCount(audit.unencryptedFiles), openSize)
+                    : L10n.tr("maint.encSection.noUnencrypted")
+            ) {
+                Button(L10n.tr("maint.encSection.encryptBtn")) {
+                    activeMaintenanceSheet = MaintenanceSheetMode(operation: .encryptAll)
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.maintenanceSnapshot != nil || model.storageChatID == 0 || audit.unencryptedFiles == 0)
+            }
+
+            Divider().padding(.leading, 48)
+
+            SettingsRow(
+                icon: "lock.open.fill",
+                iconColor: .orange,
+                title: L10n.tr("maint.encSection.decryptTitle"),
+                subtitle: audit.encryptedFiles > 0
+                    ? L10n.tr("maint.encSection.decryptSub", L10n.filesCount(audit.encryptedFiles), encSize)
+                    : L10n.tr("maint.encSection.noEncrypted")
+            ) {
+                Button(L10n.tr("maint.encSection.decryptBtn")) {
+                    activeMaintenanceSheet = MaintenanceSheetMode(operation: .decryptAll)
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.maintenanceSnapshot != nil || model.storageChatID == 0 || audit.encryptedFiles == 0 || !model.keychain.hasMasterKey())
+            }
+        }
+    }
+
+    // MARK: - Active / Paused Cloud Maintenance Progress Banner
+
+    private func maintenanceProgressBanner(_ snap: MaintenanceProgressSnapshot) -> some View {
+        let job = snap.job
+        let opTitle = Self.operationTitle(job.operation)
+        let headerTitle: String = {
+            if job.status == .paused {
+                return job.wasInterrupted
+                    ? L10n.tr("maint.progress.interruptedTitle", opTitle)
+                    : L10n.tr("maint.progress.pausedTitle", opTitle)
+            }
+            return opTitle
+        }()
+        let doneSize = ByteCountFormatter.string(fromByteCount: job.completedBytes, countStyle: .file)
+        let totalSize = ByteCountFormatter.string(fromByteCount: job.totalBytes, countStyle: .file)
+        let detailLine: String = {
+            if let statusDetail = snap.statusDetail, !statusDetail.isEmpty {
+                return statusDetail
+            }
+            if let fileName = snap.currentFileName, job.status == .running {
+                let phaseText: String = {
+                    switch snap.currentPhase {
+                    case .downloading: return L10n.tr("maint.phase.downloading")
+                    case .uploading: return L10n.tr("maint.phase.uploading")
+                    case .committing: return L10n.tr("maint.phase.committing")
+                    default: return L10n.tr("maint.phase.inspecting")
+                    }
+                }()
+                return "\(phaseText): \(fileName)"
+            }
+            return L10n.tr("maint.progress.summary", Int64(job.processedFiles), Int64(job.totalFiles), doneSize, totalSize)
+        }()
+
+        let accentTint: Color = {
+            switch job.status {
+            case .waitingNetwork: return .orange
+            case .paused: return job.wasInterrupted ? .orange : .secondary
+            default: return .accentColor
+            }
+        }()
+
+        return HStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(accentTint.opacity(0.15))
+                    .frame(width: 28, height: 28)
+                if job.status == .running {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: job.status == .waitingNetwork ? "wifi.slash" : "pause.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(accentTint)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(headerTitle)
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Text("\(Int(job.fractionCompleted * 100))% · \(job.processedFiles)/\(job.totalFiles)")
+                        .font(.system(size: 11.5).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+
+                ProgressView(value: job.fractionCompleted)
+                    .progressViewStyle(.linear)
+
+                Text(detailLine)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 6) {
+                if job.status == .running || job.status == .waitingNetwork {
+                    Button(L10n.tr("maint.pauseBtn")) {
+                        Task { await model.pauseMaintenance() }
+                    }
+                    .buttonStyle(.bordered)
+                } else {
+                    Button(L10n.tr("maint.resumeBtn")) {
+                        Task { await model.resumeMaintenance() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+
+                Button(L10n.tr("common.cancel")) {
+                    Task { await model.cancelMaintenance() }
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 11)
+        .background(accentTint.opacity(colorScheme == .dark ? 0.14 : 0.07))
+    }
+
+    static func operationTitle(_ op: MaintenanceOperation) -> String {
+        switch op {
+        case .encryptAll: return L10n.tr("maint.op.encrypt")
+        case .decryptAll: return L10n.tr("maint.op.decrypt")
+        case .reformatStorage: return L10n.tr("maint.op.reformat")
         }
     }
 
@@ -1159,5 +1393,294 @@ private struct UpdateDetailsSheet: View {
             return parsed
         }
         return AttributedString(normalizedLines)
+    }
+}
+
+// MARK: - Maintenance & Manifest Upgrade Sheets
+
+private struct MaintenanceSheetMode: Identifiable {
+    let operation: MaintenanceOperation
+    var id: String { operation.rawValue }
+}
+
+private struct ManifestRebuildSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var deleteLegacyV1: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(Color.blue.gradient)
+                        .frame(width: 36, height: 36)
+                    Image(systemName: "doc.badge.gearshape.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.tr("maint.manifestSheet.title"))
+                        .font(.headline)
+                    Text(model.storageFormatAudit.hasLegacyV1Manifest
+                        ? L10n.tr("maint.storageSection.manifestLegacyV1")
+                        : L10n.tr("maint.storageSection.manifestUpToDate"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Text(L10n.tr("maint.manifestSheet.desc"))
+                .font(.system(size: 12.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if model.storageFormatAudit.hasLegacyV1Manifest {
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(L10n.tr("maint.manifestSheet.cleanV1Toggle"), isOn: $deleteLegacyV1)
+                        .font(.system(size: 12.5))
+                    Text(L10n.tr("maint.manifestSheet.cleanV1Warn"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 20)
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            }
+
+            HStack {
+                Spacer()
+                Button(L10n.tr("common.cancel")) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button(L10n.tr("maint.manifestSheet.confirmBtn")) {
+                    let cleanV1 = deleteLegacyV1 && model.storageFormatAudit.hasLegacyV1Manifest
+                    dismiss()
+                    Task { await model.rebuildManifestToLatest(deleteLegacyV1: cleanV1) }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(22)
+        .frame(width: 470)
+    }
+}
+
+private struct StorageMaintenanceSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+
+    let operation: MaintenanceOperation
+
+    @State private var includeVersions: Bool = true
+    @State private var includeExternal: Bool = false
+    @State private var includeLegacyOrNoSHA: Bool = true
+    @State private var includeWrongChunkSize: Bool = false
+    @State private var applyEncryption: Bool = false
+    @State private var deleteExternalOriginals: Bool = false
+
+    @State private var previewCount: Int = 0
+    @State private var previewBytes: Int64 = 0
+    @State private var isCalculating: Bool = true
+
+    private var currentOptions: MaintenanceOptions {
+        MaintenanceOptions(
+            includeVersions: includeVersions,
+            includeExternal: includeExternal,
+            includeLegacyOrNoSHA: includeLegacyOrNoSHA,
+            includeWrongChunkSize: includeWrongChunkSize,
+            targetChunkSize: model.currentTargetChunkBytes,
+            applyEncryption: operation == .encryptAll ? true : (operation == .decryptAll ? false : applyEncryption),
+            deleteExternalOriginals: includeExternal && deleteExternalOriginals
+        )
+    }
+
+    private var iconSpec: (symbol: String, color: Color) {
+        switch operation {
+        case .encryptAll: return ("lock.doc.fill", .green)
+        case .decryptAll: return ("lock.open.fill", .orange)
+        case .reformatStorage: return ("wand.and.stars", .purple)
+        }
+    }
+
+    private var subtitleText: String {
+        switch operation {
+        case .encryptAll: return L10n.tr("maint.sheet.subtitleEncrypt")
+        case .decryptAll: return L10n.tr("maint.sheet.subtitleDecrypt")
+        case .reformatStorage: return L10n.tr("maint.sheet.subtitleReformat")
+        }
+    }
+
+    private var startButtonTitle: String {
+        switch operation {
+        case .encryptAll: return L10n.tr("maint.sheet.startEncrypt")
+        case .decryptAll: return L10n.tr("maint.sheet.startDecrypt")
+        case .reformatStorage: return L10n.tr("maint.sheet.startReformat")
+        }
+    }
+
+    var body: some View {
+        let targetChunkLabel = ByteCountFormatter.string(fromByteCount: model.currentTargetChunkBytes, countStyle: .file)
+
+        VStack(alignment: .leading, spacing: 16) {
+            // Header
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(iconSpec.color.gradient)
+                        .frame(width: 36, height: 36)
+                    Image(systemName: iconSpec.symbol)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(SettingsView.operationTitle(operation))
+                        .font(.headline)
+                    Text(subtitleText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            // Scope options
+            VStack(alignment: .leading, spacing: 9) {
+                if operation == .reformatStorage {
+                    Toggle(L10n.tr("maint.sheet.includeLegacy"), isOn: $includeLegacyOrNoSHA)
+                        .font(.system(size: 12.5))
+
+                    Toggle(L10n.tr("maint.sheet.includeWrongChunk", targetChunkLabel), isOn: $includeWrongChunkSize)
+                        .font(.system(size: 12.5))
+
+                    Toggle(L10n.tr("maint.sheet.includeExternal"), isOn: $includeExternal)
+                        .font(.system(size: 12.5))
+
+                    Toggle(L10n.tr("maint.sheet.applyE2EE"), isOn: $applyEncryption)
+                        .font(.system(size: 12.5))
+                } else if operation == .encryptAll {
+                    Toggle(L10n.tr("maint.sheet.includeExternal"), isOn: $includeExternal)
+                        .font(.system(size: 12.5))
+                }
+
+                Toggle(L10n.tr("maint.sheet.includeVersions"), isOn: $includeVersions)
+                    .font(.system(size: 12.5))
+
+                if includeExternal && operation != .decryptAll {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Toggle(L10n.tr("maint.sheet.deleteExternal"), isOn: $deleteExternalOriginals)
+                            .font(.system(size: 12.5))
+                        Text(L10n.tr("maint.sheet.deleteExternalHint"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.leading, 20)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.top, 2)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.1 : 0.07), lineWidth: 1)
+            )
+
+            // Live Selection Summary
+            HStack(spacing: 8) {
+                if isCalculating {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: previewCount > 0 ? "checkmark.circle.fill" : "info.circle")
+                        .foregroundStyle(previewCount > 0 ? Color.accentColor : Color.secondary)
+                }
+                if previewCount > 0 {
+                    let sizeStr = ByteCountFormatter.string(fromByteCount: previewBytes, countStyle: .file)
+                    let trafficStr = ByteCountFormatter.string(fromByteCount: previewBytes * 2, countStyle: .file)
+                    Text(L10n.tr("maint.sheet.previewStats", L10n.filesCount(previewCount), sizeStr, trafficStr))
+                        .font(.system(size: 12, weight: .medium))
+                } else {
+                    Text(L10n.tr("maint.sheet.previewEmpty"))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 4)
+
+            // Explicit Honest Warnings (Network, Time, Temporary Restrictions, Crash/Power-Loss Recovery)
+            VStack(alignment: .leading, spacing: 7) {
+                Label(L10n.tr("maint.sheet.warnTitle"), systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.orange)
+
+                warningBullet(L10n.tr("maint.sheet.warnItem1"))
+                warningBullet(L10n.tr("maint.sheet.warnItem2"))
+                warningBullet(L10n.tr("maint.sheet.warnItem3"))
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange.opacity(colorScheme == .dark ? 0.14 : 0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.orange.opacity(0.28), lineWidth: 1)
+            )
+
+            // Footer Actions
+            HStack {
+                Spacer()
+                Button(L10n.tr("common.cancel")) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button(startButtonTitle) {
+                    let opts = currentOptions
+                    dismiss()
+                    Task { await model.startMaintenance(operation: operation, options: opts) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(previewCount == 0 || isCalculating)
+            }
+        }
+        .padding(22)
+        .frame(width: 530)
+        .onAppear {
+            if operation == .reformatStorage {
+                applyEncryption = model.isE2EEEnabled
+                let audit = model.storageFormatAudit
+                includeLegacyOrNoSHA = audit.legacyOrNoSHAFiles > 0 || (audit.externalFiles == 0 && audit.nonMatchingChunkSizeFiles == 0)
+                includeWrongChunkSize = audit.nonMatchingChunkSizeFiles > 0
+                includeExternal = audit.externalFiles > 0 && audit.legacyOrNoSHAFiles == 0 && audit.nonMatchingChunkSizeFiles == 0
+            }
+            recomputePreview()
+        }
+        .onChange(of: currentOptions) { _, _ in
+            recomputePreview()
+        }
+    }
+
+    private func warningBullet(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Text("•")
+                .font(.system(size: 11.5, weight: .bold))
+                .foregroundStyle(.secondary)
+            Text(text)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func recomputePreview() {
+        isCalculating = true
+        let opts = currentOptions
+        Task {
+            let res = await model.previewMaintenanceSelection(operation: operation, options: opts)
+            previewCount = res.files.count
+            previewBytes = res.totalBytes
+            isCalculating = false
+        }
     }
 }

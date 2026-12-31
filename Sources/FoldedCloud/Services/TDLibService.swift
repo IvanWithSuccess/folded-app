@@ -1095,6 +1095,94 @@ public actor TDLibService {
         _ = try await client.deleteMessages(chatId: chatID, messageIds: messageIDs, revoke: true)
     }
 
+    /// Inspects a Telegram message to verify it is a genuine non-forwarded media/document file
+    /// (never a plain text message, poll, contact, forwarded post, or message with a personal caption)
+    /// before bulk encryption, reformatting, or safe cleanup of obsolete chunks.
+    public func inspectMessageSafety(chatID: Int64, messageID: Int64) async -> TelegramMessageSafetyInfo? {
+        guard let msg = try? await fetchMessageWithLegacyFallback(chatID: chatID, messageID: messageID) else {
+            return nil
+        }
+        let isForwarded = (msg.forwardInfo != nil)
+        let isMediaOrDocument: Bool
+        let caption: String
+        let fileName: String
+
+        switch msg.content {
+        case .messageDocument(let d):
+            isMediaOrDocument = true
+            caption = d.caption.text
+            fileName = d.document.fileName
+        case .messageVideo(let v):
+            isMediaOrDocument = true
+            caption = v.caption.text
+            fileName = v.video.fileName
+        case .messageAudio(let a):
+            isMediaOrDocument = true
+            caption = a.caption.text
+            fileName = a.audio.fileName
+        case .messagePhoto(let p):
+            isMediaOrDocument = true
+            caption = p.caption.text
+            fileName = "Photo_\(msg.id).jpg"
+        case .messageAnimation(let an):
+            isMediaOrDocument = true
+            caption = an.caption.text
+            fileName = an.animation.fileName
+        default:
+            // Plain text messages, polls, locations, contacts, voice notes, stickers, etc.
+            isMediaOrDocument = false
+            caption = ""
+            fileName = ""
+        }
+
+        let trimmedCaption = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isSystemChunk = trimmedCaption.hasPrefix("FOLDED|")
+            || fileName.hasPrefix("FOLDED_")
+            || fileName.hasPrefix("FOLDED-")
+            || fileName.hasPrefix("commit-")
+        let isManifestCaption = trimmedCaption.contains(FoldedManifestV2.hashtag)
+            || trimmedCaption.contains(FoldedManifestV1.hashtag)
+        let hasPersonalCaption = !trimmedCaption.isEmpty && !isSystemChunk && !isManifestCaption
+
+        return TelegramMessageSafetyInfo(
+            isMediaOrDocument: isMediaOrDocument,
+            isForwarded: isForwarded,
+            hasPersonalCaption: hasPersonalCaption,
+            isFoldedSystemChunk: isSystemChunk
+        )
+    }
+
+    /// Finds any legacy v1 `#folded_manifest` / `manifest.json` messages in `chatID`,
+    /// strictly excluding `#folded_manifest_v2` / `folded_manifest_v2*`.
+    public func listLegacyV1ManifestMessageIDs(chatID: Int64) async -> [Int64] {
+        var candidates = (try? await searchDocumentMessages(
+            chatID: chatID,
+            query: FoldedManifestV1.hashtag,
+            limit: 15
+        )) ?? []
+
+        if candidates.isEmpty {
+            let recent = (try? await fetchRecentDocumentMessages(chatID: chatID, fromMessageID: 0, limit: 150)) ?? []
+            candidates = recent.filter { msg in
+                msg.caption.contains(FoldedManifestV1.hashtag) || msg.fileName == FoldedManifestV1.fileName
+            }
+        }
+
+        var ids: [Int64] = []
+        var seen = Set<Int64>()
+        for msg in candidates {
+            if msg.caption.contains(FoldedManifestV2.hashtag)
+                || msg.fileName.hasPrefix("folded_manifest_v2") {
+                continue
+            }
+            let isV1 = msg.caption.contains(FoldedManifestV1.hashtag) || msg.fileName == FoldedManifestV1.fileName
+            if isV1 && seen.insert(msg.messageID).inserted {
+                ids.append(msg.messageID)
+            }
+        }
+        return ids
+    }
+
     public func searchDocumentMessages(chatID: Int64, query: String, limit: Int = 20) async throws -> [TelegramDocumentMessage] {
         guard let client else { throw TDLibServiceError.notStarted }
         let shouldClose = (activeStorageChatID != chatID)
