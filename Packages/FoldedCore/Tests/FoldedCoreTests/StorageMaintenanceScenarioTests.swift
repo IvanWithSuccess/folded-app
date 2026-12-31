@@ -597,5 +597,194 @@ struct StorageMaintenanceScenarioTests {
         #expect(counts.failed == 0)
         #expect(counts.pending == 2)
     }
+
+    @Test("Multi-Mac re-chunking consolidation prunes orphan tail chunks on Mac #2, syncs same-second salt rotation, and prevents torn clock-skew metadata")
+    func multiMacRechunkConsolidationAndTornMetadataProtection() throws {
+        let (dbMac1, dir1) = try makeTempDB()
+        let (dbMac2, dir2) = try makeTempDB()
+        defer {
+            try? FileManager.default.removeItem(at: dir1)
+            try? FileManager.default.removeItem(at: dir2)
+        }
+
+        let chatID: Int64 = -100555666777
+        let mb500: Int64 = 500 * 1024 * 1024
+        let gb19: Int64 = 1900 * 1024 * 1024
+
+        // Initial state synced across Mac #1 and Mac #2:
+        // `video.mkv` (1.2 GB) split into 3 x 500 MB chunks (`partIndex: 0, 1, 2`)
+        let initialVideo = FileRecord(
+            id: "vid-1", name: "video.mkv", size: 1200 * 1024 * 1024, chunkSize: mb500,
+            sha256: "video-plain-sha", storageChatID: chatID, isEncrypted: false,
+            createdAt: 1_700_000_000, updatedAt: 1_700_000_100
+        )
+        let initialChunks = [
+            ChunkRecord(fileID: "vid-1", chunkID: "c0", chatID: chatID, messageID: 1000, tdFileID: "td0", partIndex: 0, plainSize: mb500, storedSize: mb500),
+            ChunkRecord(fileID: "vid-1", chunkID: "c1", chatID: chatID, messageID: 1001, tdFileID: "td1", partIndex: 1, plainSize: mb500, storedSize: mb500),
+            ChunkRecord(fileID: "vid-1", chunkID: "c2", chatID: chatID, messageID: 1002, tdFileID: "td2", partIndex: 2, plainSize: 200 * 1024 * 1024, storedSize: 200 * 1024 * 1024)
+        ]
+        try dbMac1.saveFile(initialVideo, chunks: initialChunks)
+
+        let snap0 = try dbMac1.exportFullSnapshot(storageChatID: chatID)
+        _ = try dbMac2.importManifestSnapshot(
+            folders: snap0.folders, files: snap0.files, chunks: snap0.chunks, notes: snap0.notes, attachments: snap0.attachments,
+            expectedStorageChatID: chatID
+        )
+        #expect(try dbMac2.fetchChunks(fileID: "vid-1").count == 3)
+
+        // Mac #1 consolidates `video.mkv` into 1 x 1.9 GB encrypted chunk (`partIndex: 0` ONLY, messageID: 2000)
+        let consolidatedChunk = ChunkRecord(
+            fileID: "vid-1", chunkID: "c-new-0", chatID: chatID, messageID: 2000, tdFileID: "td-new-0",
+            partIndex: 0, plainSize: 1200 * 1024 * 1024, storedSize: 1200 * 1024 * 1024 + 4096
+        )
+        let oldReplaced = try dbMac1.replaceFileChunksInPlace(
+            fileID: "vid-1",
+            newChunks: [consolidatedChunk],
+            newChunkSize: gb19,
+            newSHA256: "video-plain-sha",
+            isEncrypted: true,
+            encryptionVersion: 1,
+            fileSaltHex: "salt-v1",
+            clearExternalFlag: true,
+            expectedOldMessageIDs: Set([1000, 1001, 1002])
+        )
+        #expect(oldReplaced.count == 3)
+
+        // Mac #2 imports Mac #1's new manifest:
+        // MUST replace `partIndex 0` AND prune orphan tail chunks `partIndex 1` and `partIndex 2`!
+        let snap1 = try dbMac1.exportFullSnapshot(storageChatID: chatID)
+        let applied1 = try dbMac2.importManifestSnapshot(
+            folders: snap1.folders, files: snap1.files, chunks: snap1.chunks, notes: snap1.notes, attachments: snap1.attachments,
+            expectedStorageChatID: chatID
+        )
+        #expect(applied1 > 0)
+
+        let mac2Chunks = try dbMac2.fetchChunks(fileID: "vid-1")
+        #expect(mac2Chunks.count == 1)
+        #expect(mac2Chunks.first?.partIndex == 0)
+        #expect(mac2Chunks.first?.messageID == 2000)
+
+        let mac2File = try #require(try dbMac2.fetchFile(id: "vid-1"))
+        #expect(mac2File.chunkSize == gb19)
+        #expect(mac2File.isEncrypted == true)
+        #expect(mac2File.fileSaltHex == "salt-v1")
+
+        // Same-second key rotation (`updatedAt` equal, only `fileSaltHex` and `chunk` changed): Mac #2 MUST NOT skip!
+        var sameSecondRotated = mac2File
+        sameSecondRotated.fileSaltHex = "salt-v2-rotated"
+        let rotatedChunk = ChunkRecord(
+            fileID: "vid-1", chunkID: "c-rot-0", chatID: chatID, messageID: 3000, tdFileID: "td-rot-0",
+            partIndex: 0, plainSize: mac2File.size, storedSize: mac2File.size + 4096
+        )
+        let appliedRot = try dbMac2.importManifestSnapshot(
+            folders: [], files: [sameSecondRotated], chunks: [rotatedChunk], notes: [], attachments: [],
+            expectedStorageChatID: chatID
+        )
+        #expect(appliedRot > 0)
+        #expect(try dbMac2.fetchFile(id: "vid-1")?.fileSaltHex == "salt-v2-rotated")
+        #expect(try dbMac2.fetchChunks(fileID: "vid-1").first?.messageID == 3000)
+
+        // Clock-skew protection: an OLDER manifest (`updatedAt = 10`) MUST NOT overwrite `chunks` while leaving `FileRecord` newer!
+        var stalePlainFile = sameSecondRotated
+        stalePlainFile.updatedAt = 10
+        stalePlainFile.isEncrypted = false
+        stalePlainFile.fileSaltHex = nil
+        let stalePlainChunk = ChunkRecord(
+            fileID: "vid-1", chunkID: "c-stale", chatID: chatID, messageID: 500, tdFileID: "td-stale",
+            partIndex: 0, plainSize: mac2File.size, storedSize: mac2File.size
+        )
+        let appliedStale = try dbMac2.importManifestSnapshot(
+            folders: [], files: [stalePlainFile], chunks: [stalePlainChunk], notes: [], attachments: [],
+            expectedStorageChatID: chatID
+        )
+        #expect(appliedStale == 0)
+        #expect(try dbMac2.fetchFile(id: "vid-1")?.isEncrypted == true)
+        #expect(try dbMac2.fetchChunks(fileID: "vid-1").first?.messageID == 3000) // NOT torn to 500!
+    }
+
+    @Test("Optimistic concurrency in replaceFileChunksInPlace preserves concurrent v2 demotion/renames, aborts on trash or concurrent rechunk, and blocks deleted external resurrection")
+    func concurrentUploadAndTrashDuringMaintenanceSafety() throws {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let chatID: Int64 = -100444333222
+
+        // 1. User/Mac #2 uploads v2 AND renames v1 while Mac #1 is re-chunking v1:
+        //    v1's chunks are still [7001], so v1's chunk replacement succeeds WITHOUT resurrecting v1 as current!
+        let v1 = try db.saveFile(
+            FileRecord(id: "doc-v1", name: "draft.pdf", size: 2048, chunkSize: 10_000, sha256: "s1", storageChatID: chatID),
+            chunks: [ChunkRecord(fileID: "doc-v1", chatID: chatID, messageID: 7001, tdFileID: "td-7001", partIndex: 0, plainSize: 2048, storedSize: 2048)]
+        )
+        let v2 = try db.saveNewFileVersion(
+            existingFileID: v1.id,
+            newFile: FileRecord(id: "doc-v2", name: "final.pdf", size: 4096, chunkSize: 10_000, sha256: "s2", storageChatID: chatID),
+            chunks: [ChunkRecord(fileID: "doc-v2", chatID: chatID, messageID: 7002, tdFileID: "td-7002", partIndex: 0, plainSize: 4096, storedSize: 4096)]
+        )
+        #expect(v2.isCurrentVersion == true)
+        #expect(try db.fetchFile(id: "doc-v1")?.isCurrentVersion == false)
+
+        // Now Mac #1's in-flight maintenance finishes re-encrypting `doc-v1` (which originally had messageID 7001):
+        _ = try db.replaceFileChunksInPlace(
+            fileID: "doc-v1",
+            newChunks: [ChunkRecord(fileID: "doc-v1", chatID: chatID, messageID: 7099, tdFileID: "td-7099", partIndex: 0, plainSize: 2048, storedSize: 2100)],
+            newChunkSize: 10_000,
+            newSHA256: "s1",
+            isEncrypted: true,
+            encryptionVersion: 1,
+            fileSaltHex: "aa11",
+            clearExternalFlag: true,
+            expectedOldMessageIDs: Set([7001])
+        )
+        // CRITICAL: `doc-v1` MUST remain `isCurrentVersion == false` so `doc-v2` remains the sole current version!
+        #expect(try db.fetchFile(id: "doc-v1")?.isCurrentVersion == false)
+        #expect(try db.fetchFile(id: "doc-v1")?.isEncrypted == true)
+        #expect(try db.fetchFile(id: "doc-v2")?.isCurrentVersion == true)
+
+        // 2. If another Mac already replaced `doc-v2`'s chunks (7002 -> 8888), stale maintenance expecting [7002] MUST abort!
+        #expect(throws: DatabaseManager.MaintenanceCommitConflictError.concurrentChunkMutation) {
+            _ = try db.replaceFileChunksInPlace(
+                fileID: "doc-v2",
+                newChunks: [ChunkRecord(fileID: "doc-v2", chatID: chatID, messageID: 9999, tdFileID: "td-9999", partIndex: 0, plainSize: 4096, storedSize: 4096)],
+                newChunkSize: 10_000,
+                newSHA256: "s2",
+                isEncrypted: true,
+                encryptionVersion: 1,
+                fileSaltHex: "bb22",
+                clearExternalFlag: true,
+                expectedOldMessageIDs: Set([1234]) // mismatch!
+            )
+        }
+
+        // 3. If user moved `doc-v2` to Trash while maintenance was in-flight, commit MUST abort with `.fileMissingOrTrashed`!
+        try db.softDeleteFile(id: "doc-v2")
+        #expect(throws: DatabaseManager.MaintenanceCommitConflictError.fileMissingOrTrashed) {
+            _ = try db.replaceFileChunksInPlace(
+                fileID: "doc-v2",
+                newChunks: [ChunkRecord(fileID: "doc-v2", chatID: chatID, messageID: 9999, tdFileID: "td-9999", partIndex: 0, plainSize: 4096, storedSize: 4096)],
+                newChunkSize: 10_000,
+                newSHA256: "s2",
+                isEncrypted: true,
+                encryptionVersion: 1,
+                fileSaltHex: "bb22",
+                clearExternalFlag: true,
+                expectedOldMessageIDs: Set([7002])
+            )
+        }
+
+        // 4. Permanently deleting an external file records its tombstone in `fetchCrawlerExclusionSets` so 60s crawler never resurrects it!
+        let extID = "ext-\(chatID)-55501"
+        _ = try db.saveFile(
+            FileRecord(id: extID, name: "TelegramPhoto.jpg", size: 900, chunkSize: 10_000, storageChatID: chatID, isExternal: true),
+            chunks: [ChunkRecord(fileID: extID, chatID: chatID, messageID: 55501, tdFileID: "td-ext", partIndex: 0, plainSize: 900, storedSize: 900)]
+        )
+        _ = try db.permanentlyDeleteFileWithVersions(id: extID)
+        let exclusions = try db.fetchCrawlerExclusionSets(storageChatID: chatID)
+        #expect(exclusions.tombstonedFileIDs.contains(extID))
+
+        // 5. `.reformatStorage` idempotency helper accurately skips already-normalized files
+        let normalized = FileRecord(id: "norm", name: "clean.bin", size: 1024, chunkSize: 10_000, sha256: "ok", storageChatID: chatID, isEncrypted: true, isExternal: false)
+        let opts = MaintenanceOptions(includeExternal: true, includeLegacyOrNoSHA: true, includeWrongChunkSize: true, targetChunkSize: 10_000, applyEncryption: true)
+        #expect(StorageMaintenancePolicy.isAlreadyNormalizedForReformat(file: normalized, chunkCount: 1, options: opts) == true)
+    }
 }
 

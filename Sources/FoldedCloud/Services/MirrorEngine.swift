@@ -154,11 +154,14 @@ public actor MirrorEngine {
         self.statusObserver = observer
     }
 
-    public func startAll() {
+    public func startAll(triggerInitialScans: Bool = true) {
         stopAll()
         guard let rules = try? database.listMirrorRules() else { return }
         for rule in rules where rule.enabled {
             startWatching(rule: rule)
+            if triggerInitialScans {
+                triggerInitialScan(for: rule)
+            }
         }
     }
 
@@ -589,7 +592,26 @@ public actor MirrorEngine {
 
         case .conflictKeepBothDownloadCloud:
             guard let localURL, let cloudFile = cloudEntry?.file, let downloadFileHandler else { return }
-            // 1. Preserve local edits as a sibling conflict file so ZERO bytes are ever lost!
+            let rootURL = URL(fileURLWithPath: rule.localPath)
+            guard let safeTarget = SafePathValidator.safeChildURL(root: rootURL, relativePath: relPath),
+                  !SafePathValidator.isSymbolicLink(atPath: safeTarget.path) else {
+                return
+            }
+
+            // 1. Download & verify/decrypt the cloud version into a temporary staging file FIRST!
+            //    If Mac #2 is offline or hasn't imported the E2EE Recovery Key yet, abort cleanly
+            //    BEFORE creating/uploading any conflict copy (prevents 60s conflict-file spam loops!).
+            let safeTempName = SafePathValidator.sanitizeFileName(safeTarget.lastPathComponent)
+            let tempDest = FileManager.default.temporaryDirectory
+                .appendingPathComponent("folded-mirror-dl-\(UUID().uuidString)-\(safeTempName)")
+            defer { try? FileManager.default.removeItem(at: tempDest) }
+
+            guard await downloadFileHandler(cloudFile, tempDest),
+                  FileManager.default.fileExists(atPath: tempDest.path) else {
+                return
+            }
+
+            // 2. Preserve local edits as a sibling conflict file so ZERO bytes are ever lost!
             let conflictName = MirrorReconciler.makeConflictFileName(originalName: SafePathValidator.sanitizeFileName(localURL.lastPathComponent))
             let conflictURL = localURL.deletingLastPathComponent().appendingPathComponent(conflictName)
             let conflictRelPath = relativeSubpath(of: conflictURL.path, root: rule.localPath)
@@ -616,13 +638,13 @@ public actor MirrorEngine {
                 return
             }
 
-            // 2. Download the cloud version cleanly to the canonical path
-            _ = await downloadCloudFileToLocal(
+            // 3. Atomically swap the already-verified downloaded cloud version into the canonical path
+            _ = await commitDownloadedTempFileToLocal(
                 file: cloudFile,
-                targetURL: targetURL,
+                tempDest: tempDest,
+                safeTarget: safeTarget,
                 relPath: relPath,
-                rule: rule,
-                handler: downloadFileHandler
+                rule: rule
             )
         }
     }
@@ -653,6 +675,25 @@ public actor MirrorEngine {
               FileManager.default.fileExists(atPath: tempDest.path) else {
             return false
         }
+
+        return await commitDownloadedTempFileToLocal(
+            file: file,
+            tempDest: tempDest,
+            safeTarget: safeTarget,
+            relPath: relPath,
+            rule: rule
+        )
+    }
+
+    private func commitDownloadedTempFileToLocal(
+        file: FileRecord,
+        tempDest: URL,
+        safeTarget: URL,
+        relPath: String,
+        rule: MirrorRuleRecord
+    ) async -> Bool {
+        let parentDir = safeTarget.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
 
         // Suppress FSEvents BEFORE touching the watched folder so our own write never echoes back!
         suppressEvents(forPath: safeTarget.path)

@@ -548,3 +548,4 @@
 "versions.savingCopy" = "Kopie von v%lld wird gesichert…";
 "versions.searchPlaceholder" = "Datei im Spiegel suchen…";
 "versions.title" = "Versionsverlauf";
+"maint.sheet.ackKeyBackup" = "Ich verstehe, dass verschlüsselte Dateien auf anderen Macs oder nach einer Neuinstallation von macOS meinen Wiederherstellungsschlüssel benötigen.";

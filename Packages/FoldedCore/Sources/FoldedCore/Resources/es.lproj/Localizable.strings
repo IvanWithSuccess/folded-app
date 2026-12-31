@@ -548,3 +548,4 @@
 "versions.savingCopy" = "Guardando copia de v%lld…";
 "versions.searchPlaceholder" = "Buscar archivo en el espejo…";
 "versions.title" = "Historial de versiones";
+"maint.sheet.ackKeyBackup" = "Entiendo que los archivos cifrados requieren mi clave de recuperación en otros Mac o tras reinstalar macOS.";

@@ -461,8 +461,7 @@ public actor ManifestSyncService {
             return
         }
 
-        let existingChunks = (try? database.exportFullSnapshot().chunks) ?? []
-        let knownMessageIDs = Set(existingChunks.map(\.messageID))
+        let (knownMessageIDs, tombstonedFileIDs) = (try? database.fetchCrawlerExclusionSets(storageChatID: storageChatID)) ?? ([], [])
 
         var discoveredAny = false
         for docMsg in messages where !knownMessageIDs.contains(docMsg.messageID) {
@@ -478,6 +477,7 @@ public actor ManifestSyncService {
             }
             let name = docMsg.fileName.isEmpty ? "Telegram-\(docMsg.messageID)" : docMsg.fileName
             let fileID = "ext-\(docMsg.chatID)-\(docMsg.messageID)"
+            if tombstonedFileIDs.contains(fileID) { continue }
             if (try? database.fetchFile(id: fileID)) != nil { continue }
 
             let fileRec = FileRecord(
@@ -750,8 +750,11 @@ public actor CloudMaintenanceEngine {
     }
 
     public func pauseJob() async {
-        workerTask?.cancel()
+        let runningTask = workerTask
         workerTask = nil
+        runningTask?.cancel()
+        _ = await runningTask?.value
+
         releaseSleepAssertion()
         cleanupTempMaintenanceFiles()
 
@@ -783,19 +786,22 @@ public actor CloudMaintenanceEngine {
     }
 
     public func cancelJob() async {
-        workerTask?.cancel()
+        let runningTask = workerTask
         workerTask = nil
+        runningTask?.cancel()
+        _ = await runningTask?.value
+
         releaseSleepAssertion()
         cleanupTempMaintenanceFiles()
 
         if let job = try? database.fetchActiveMaintenanceJob() {
             try? database.resetInProgressMaintenanceItems(jobID: job.id)
-            // If cancelling mid-key-rotation after some files were already re-encrypted under the staged key,
-            // preserve that staged key in `previous` so those already-rotated files remain 100% readable!
+            // Unconditionally archive the staged rotation key into the append-only retired ring
+            // before deleting pendingRotationKey so even an in-flight rotated file NEVER loses its key!
             if job.operation == .rotateKey {
                 let vault = KeychainVault()
-                if job.completedFiles > 0, let staged = vault.loadPendingRotationKey() {
-                    try? vault.savePreviousMasterKey(staged)
+                if let staged = vault.loadPendingRotationKey() {
+                    try? vault.archiveKeyToRetiredRing(staged)
                 }
                 vault.deletePendingRotationKey()
             }
@@ -814,8 +820,11 @@ public actor CloudMaintenanceEngine {
     /// Invoked on `applicationShouldTerminate` so the app shuts down cleanly within its timeout
     /// while preserving the exact SQLite checkpoint for seamless resume on next launch.
     public func shutdownForAppTermination() async {
-        workerTask?.cancel()
+        let runningTask = workerTask
         workerTask = nil
+        runningTask?.cancel()
+        _ = await runningTask?.value
+
         releaseSleepAssertion()
         pathMonitor?.cancel()
         pathMonitor = nil
@@ -1008,6 +1017,12 @@ public actor CloudMaintenanceEngine {
                 try? database.resetInProgressMaintenanceItems(jobID: jobID)
                 return
             } catch {
+                // If workerTask was cancelled (Pause / Cancel / Quit) and TDLib or FileManager threw a wrapped error,
+                // treat it strictly as cancellation so the item stays `.pending` and is NEVER falsely marked `.failed`!
+                if Task.isCancelled {
+                    try? database.resetInProgressMaintenanceItems(jobID: jobID)
+                    return
+                }
                 let msg = error.localizedDescription
 
                 // 1. Handle Telegram FLOOD_WAIT cleanly with live countdown & retry same file!
@@ -1126,7 +1141,12 @@ public actor CloudMaintenanceEngine {
             return (.skipped, nil)
         }
 
-        // Re-check idempotency (in case file was already converted before pause/resume)
+        let existingChunks = try database.fetchChunks(fileID: file.id).sorted { $0.partIndex < $1.partIndex }
+        guard !existingChunks.isEmpty else {
+            return (.skipped, nil)
+        }
+
+        // Re-check idempotency (in case file was already converted by another Mac or before pause/resume)
         switch job.operation {
         case .encryptAll:
             if file.isEncrypted { return (.skipped, nil) }
@@ -1135,12 +1155,13 @@ public actor CloudMaintenanceEngine {
         case .rotateKey:
             if !file.isEncrypted { return (.skipped, nil) }
         case .reformatStorage:
-            break
-        }
-
-        let existingChunks = try database.fetchChunks(fileID: file.id).sorted { $0.partIndex < $1.partIndex }
-        guard !existingChunks.isEmpty else {
-            return (.skipped, nil)
+            if StorageMaintenancePolicy.isAlreadyNormalizedForReformat(
+                file: file,
+                chunkCount: existingChunks.count,
+                options: job.options
+            ) {
+                return (.skipped, nil)
+            }
         }
 
         // Step 1: Safety inspection on every Telegram chunk message — protects user texts & forwarded posts!
@@ -1220,18 +1241,32 @@ public actor CloudMaintenanceEngine {
             }
         }
 
-        // Step 4: Atomically update SQLite `files` + `chunks` in-place (preserving folders, names, versions, canonicalRootID!)
+        // Step 4: Atomically update SQLite `files` + `chunks` in-place (preserving live folders, names, versions, canonicalRootID!)
+        //         with optimistic concurrency guard against concurrent Finder / multi-Mac edits or trashing!
         try Task.checkCancellation()
-        let oldChunks = try database.replaceFileChunksInPlace(
-            fileID: file.id,
-            newChunks: uploaded.chunks,
-            newChunkSize: job.options.targetChunkSize,
-            newSHA256: uploaded.sha256,
-            isEncrypted: targetEncrypt,
-            encryptionVersion: targetEncrypt ? 1 : 0,
-            fileSaltHex: uploaded.fileSaltHex,
-            clearExternalFlag: true
-        )
+        let expectedOldIDs = Set(existingChunks.map(\.messageID))
+        let oldChunks: [ChunkRecord]
+        do {
+            oldChunks = try database.replaceFileChunksInPlace(
+                fileID: file.id,
+                newChunks: uploaded.chunks,
+                newChunkSize: job.options.targetChunkSize,
+                newSHA256: uploaded.sha256,
+                isEncrypted: targetEncrypt,
+                encryptionVersion: targetEncrypt ? 1 : 0,
+                fileSaltHex: uploaded.fileSaltHex,
+                clearExternalFlag: true,
+                expectedOldMessageIDs: expectedOldIDs
+            )
+        } catch is DatabaseManager.MaintenanceCommitConflictError {
+            // File was concurrently trashed/deleted or already re-chunked by another Mac while in-flight:
+            // roll back our newly uploaded chunks cleanly so zero orphan Telegram messages remain!
+            let orphanMsgIDs = uploaded.chunks.map(\.messageID).filter { $0 != 0 }
+            if !orphanMsgIDs.isEmpty {
+                try? await tdlib.deleteMessages(chatID: job.storageChatID, messageIDs: orphanMsgIDs)
+            }
+            return (.skipped, nil)
+        }
 
         // Invalidate stale local SSD cache entry for this file so next open fetches cleanly
         await cacheManager.removeCachedFile(fileID: file.id)

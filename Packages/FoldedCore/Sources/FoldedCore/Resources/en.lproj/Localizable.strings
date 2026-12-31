@@ -548,3 +548,4 @@
 "versions.savingCopy" = "Saving copy of v%lld…";
 "versions.searchPlaceholder" = "Search files in mirror…";
 "versions.title" = "Version History";
+"maint.sheet.ackKeyBackup" = "I understand that encrypted files require my Recovery Key on other Macs or after reinstalling macOS.";

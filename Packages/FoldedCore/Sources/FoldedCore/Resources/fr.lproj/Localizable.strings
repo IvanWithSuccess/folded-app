@@ -548,3 +548,4 @@
 "versions.savingCopy" = "Enregistrement de la copie v%lld…";
 "versions.searchPlaceholder" = "Rechercher un fichier dans le miroir…";
 "versions.title" = "Historique des versions";
+"maint.sheet.ackKeyBackup" = "Je comprends que les fichiers chiffrés nécessitent ma clé de récupération sur un autre Mac ou après une réinstallation de macOS.";

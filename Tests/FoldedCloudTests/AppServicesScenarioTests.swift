@@ -636,5 +636,143 @@ struct AppServicesScenarioTests {
         // Only the single newer entry was downloaded (no APFS overwrite ping-pong!)
         #expect(dlLock.withLock { downloadedIDs } == [newerCloud.id])
     }
+
+    @Test("Multi-Mac Two-Way Mirror: zero churn after peer re-chunking/E2EE, zero conflict-copy spam when Recovery Key is missing, and clean reconciliation after maintenance pause/resume")
+    func testMultiMacMirrorRechunkingAndDownloadFirstConflictSafety() async throws {
+        let (_, db, dir) = try makeSandbox()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let chatID: Int64 = -100888777666
+        let mirrorDir = dir.appendingPathComponent("SharedProject", isDirectory: true)
+        try FileManager.default.createDirectory(at: mirrorDir, withIntermediateDirectories: true)
+
+        let localDocURL = mirrorDir.appendingPathComponent("spec.md")
+        let initialPayload = Data("Version 1 shared across Mac 1 and Mac 2".utf8)
+        try initialPayload.write(to: localDocURL)
+        let initialSHA = try StreamChunker.computeSHA256(of: localDocURL)
+
+        let cloudFolder = try db.saveFolder(FolderRecord(id: "fld-shared", name: "SharedProject"))
+        let cloudFile = try db.saveFile(
+            FileRecord(
+                id: "file-spec", name: "spec.md", size: Int64(initialPayload.count),
+                chunkSize: 500 * 1024 * 1024, sha256: initialSHA,
+                folderID: cloudFolder.id, storageChatID: chatID, isEncrypted: false
+            ),
+            chunks: [ChunkRecord(fileID: "file-spec", chatID: chatID, messageID: 101, tdFileID: "td-101", partIndex: 0, plainSize: Int64(initialPayload.count), storedSize: Int64(initialPayload.count))]
+        )
+
+        let rule = MirrorRuleRecord(localPath: mirrorDir.path, remoteFolderID: cloudFolder.id, syncMode: .twoWay, keepHistory: true, enabled: true)
+        try db.saveMirrorRule(rule)
+
+        let lock = NSLock()
+        nonisolated(unsafe) var uploadCalls = 0
+        nonisolated(unsafe) var downloadCalls = 0
+        nonisolated(unsafe) var keyImportedOnMac2 = false
+        let cloudV2Payload = Data("Version 2 edited & encrypted on Mac 1".utf8)
+
+        let engine = MirrorEngine(
+            database: db,
+            syncFileWithHashHandler: { url, r, _, preSHA in
+                let data = (try? Data(contentsOf: url)) ?? Data()
+                let sha = preSHA ?? (try? StreamChunker.computeSHA256(of: url))
+                lock.withLock { uploadCalls += 1 }
+                let rec = FileRecord(
+                    name: url.lastPathComponent,
+                    size: Int64(data.count),
+                    chunkSize: 1900 * 1024 * 1024,
+                    sha256: sha,
+                    folderID: r.remoteFolderID,
+                    storageChatID: chatID
+                )
+                return try? db.saveFile(rec, chunks: [])
+            },
+            downloadFileHandler: { _, destURL in
+                lock.withLock { downloadCalls += 1 }
+                let hasKey = lock.withLock { keyImportedOnMac2 }
+                guard hasKey else {
+                    // Simulates Mac #2 missing the E2EE Recovery Key!
+                    return false
+                }
+                try? cloudV2Payload.write(to: destURL)
+                return true
+            }
+        )
+
+        // Step A: Initial reconcile links Mac #2's local `spec.md` with identical cloud SHA -> 0 uploads, 0 downloads!
+        await engine.reconcileRule(rule)
+        #expect(lock.withLock { uploadCalls } == 0)
+        #expect(lock.withLock { downloadCalls } == 0)
+        #expect(cloudFile.sha256 == initialSHA)
+
+        // Step B: Mac #1 re-chunks AND encrypts `spec.md` in-place (new chunkSize 1.9 GB, `isEncrypted = true`, new chunk message 202, SAME plaintext SHA-256!).
+        _ = try db.replaceFileChunksInPlace(
+            fileID: "file-spec",
+            newChunks: [ChunkRecord(fileID: "file-spec", chatID: chatID, messageID: 202, tdFileID: "td-202", partIndex: 0, plainSize: Int64(initialPayload.count), storedSize: Int64(initialPayload.count) + 64)],
+            newChunkSize: 1900 * 1024 * 1024,
+            newSHA256: initialSHA,
+            isEncrypted: true,
+            encryptionVersion: 1,
+            fileSaltHex: "cafebabe",
+            clearExternalFlag: true
+        )
+        // Mac #2 reconciles after pulling the re-chunked/encrypted manifest -> ZERO transfers & ZERO conflicts!
+        await engine.reconcileRule(rule)
+        #expect(lock.withLock { uploadCalls } == 0)
+        #expect(lock.withLock { downloadCalls } == 0)
+
+        // Step C: True concurrent edit + missing E2EE Recovery Key on Mac #2!
+        // Mac #1 uploads encrypted v2 (`cloudV2SHA`), while Mac #2 ALSO edits `spec.md` locally (`localEditPayload`),
+        // AND Mac #2 has NOT imported the E2EE Recovery Key yet (`keyImportedOnMac2 = false`).
+        let tempV2 = dir.appendingPathComponent("v2.tmp")
+        try cloudV2Payload.write(to: tempV2)
+        let cloudV2SHA = try StreamChunker.computeSHA256(of: tempV2)
+        _ = try db.saveNewFileVersion(
+            existingFileID: "file-spec",
+            newFile: FileRecord(
+                id: "file-spec-v2", name: "spec.md", size: Int64(cloudV2Payload.count),
+                chunkSize: 1900 * 1024 * 1024, sha256: cloudV2SHA,
+                folderID: cloudFolder.id, storageChatID: chatID, isEncrypted: true, encryptionVersion: 1, fileSaltHex: "deadbeef"
+            ),
+            chunks: [ChunkRecord(fileID: "file-spec-v2", chatID: chatID, messageID: 303, tdFileID: "td-303", partIndex: 0, plainSize: Int64(cloudV2Payload.count), storedSize: Int64(cloudV2Payload.count) + 64)]
+        )
+
+        let localEditPayload = Data("Local concurrent edit on Mac 2 before importing Recovery Key".utf8)
+        try localEditPayload.write(to: localDocURL)
+
+        // Run reconcile THREE times (simulating 3 periodic 60s ticks while Mac #2 still lacks the Recovery Key):
+        // MUST NOT spawn a single conflict file or overwrite `localDocURL`!
+        for _ in 0..<3 {
+            await engine.reconcileRule(rule)
+        }
+        let filesWhileLocked = try FileManager.default.contentsOfDirectory(atPath: mirrorDir.path)
+        #expect(filesWhileLocked == ["spec.md"]) // ZERO conflict spam!
+        #expect(lock.withLock { uploadCalls } == 0)
+        #expect(try Data(contentsOf: localDocURL) == localEditPayload)
+
+        // Step D: User imports Recovery Key on Mac #2 -> next reconcile cleanly saves 1 conflict copy AND writes decrypted cloud v2!
+        lock.withLock { keyImportedOnMac2 = true }
+        await engine.reconcileRule(rule)
+
+        let filesAfterUnlock = try FileManager.default.contentsOfDirectory(atPath: mirrorDir.path).sorted()
+        #expect(filesAfterUnlock.count == 2)
+        #expect(try Data(contentsOf: localDocURL) == cloudV2Payload)
+        let conflictFileName = try #require(filesAfterUnlock.first(where: { $0 != "spec.md" }))
+        #expect(try Data(contentsOf: mirrorDir.appendingPathComponent(conflictFileName)) == localEditPayload)
+        #expect(lock.withLock { uploadCalls } == 1)
+
+        // Step E: Maintenance Pause -> local file added while mirrors stopped -> Maintenance Resume (`startAll(triggerInitialScans: true)`)
+        await engine.stopAll()
+        let addedDuringPause = mirrorDir.appendingPathComponent("added_during_maint.txt")
+        try Data("Created while maintenance paused mirrors".utf8).write(to: addedDuringPause)
+
+        await engine.startAll(triggerInitialScans: true)
+        // Wait briefly for the background initial scan task to finish
+        for _ in 0..<30 {
+            if lock.withLock({ uploadCalls }) >= 2 { break }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        await engine.stopAll()
+        #expect(lock.withLock { uploadCalls } == 2)
+    }
 }
 

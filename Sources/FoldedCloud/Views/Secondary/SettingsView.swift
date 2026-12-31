@@ -1576,6 +1576,11 @@ private struct StorageMaintenanceSheet: View {
     @State private var previewPeakSSDBytes: Int64 = 0
     @State private var previewAvailableSSDBytes: Int64? = nil
     @State private var isCalculating: Bool = true
+    @State private var acknowledgedKeyBackup: Bool = false
+
+    private var requiresKeyBackupAck: Bool {
+        operation == .encryptAll || operation == .rotateKey || (operation == .reformatStorage && applyEncryption)
+    }
 
     private var currentOptions: MaintenanceOptions {
         MaintenanceOptions(
@@ -1790,6 +1795,11 @@ private struct StorageMaintenanceSheet: View {
                     .strokeBorder(Color.orange.opacity(0.28), lineWidth: 1)
             )
 
+            if requiresKeyBackupAck {
+                Toggle(L10n.tr("maint.sheet.ackKeyBackup"), isOn: $acknowledgedKeyBackup)
+                    .font(.system(size: 12))
+            }
+
             // Footer Actions
             HStack {
                 Spacer()
@@ -1801,7 +1811,7 @@ private struct StorageMaintenanceSheet: View {
                     Task { await model.startMaintenance(operation: operation, options: opts) }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled((previewCount == 0 && operation != .rotateKey) || isCalculating)
+                .disabled((previewCount == 0 && operation != .rotateKey) || isCalculating || (requiresKeyBackupAck && !acknowledgedKeyBackup))
             }
         }
         .padding(22)

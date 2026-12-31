@@ -546,6 +546,24 @@ public enum StorageMaintenancePolicy {
         !isLockedByEncryptedManifest
     }
 
+    /// Returns true if `file` ALREADY satisfies every selected normalization rule of a `.reformatStorage` job
+    /// (preventing redundant re-downloads/re-uploads if another Mac already reformatted the file or on resume).
+    public static func isAlreadyNormalizedForReformat(
+        file: FileRecord,
+        chunkCount: Int,
+        options: MaintenanceOptions
+    ) -> Bool {
+        let needsLegacy = options.includeLegacyOrNoSHA && isLegacyOrMissingSHA(file)
+        let needsExternal = options.includeExternal && file.isExternal
+        let needsRechunk = options.includeWrongChunkSize && needsRechunking(
+            file: file,
+            chunkCount: chunkCount,
+            targetChunkSize: options.targetChunkSize
+        )
+        let needsEncrypt = options.applyEncryption && !file.isEncrypted
+        return !(needsLegacy || needsExternal || needsRechunk || needsEncrypt)
+    }
+
     /// Realistic duration estimate (in minutes) accounting for BOTH round-trip transfer bandwidth
     /// (download + upload ~2–8 MB/s effective on Telegram MTProto) AND per-file API pacing / FloodWait overhead
     /// (~1.2–2.6s per file so 16,000 tiny files never falsely estimate "5 minutes"!).

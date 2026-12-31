@@ -1833,9 +1833,11 @@ public final class DatabaseManager: Sendable {
             // Pre-load existing state in single sequential reads (O(N) in RAM instead of 50,000+ per-row SELECTs)
             var existingFolders = Dictionary(uniqueKeysWithValues: try FolderRecord.fetchAll(db).map { ($0.id, $0) })
             var existingFiles = Dictionary(uniqueKeysWithValues: try FileRecord.fetchAll(db).map { ($0.id, $0) })
+            let allExistingChunkList = try ChunkRecord.fetchAll(db)
             let existingChunks = Dictionary(
-                uniqueKeysWithValues: try ChunkRecord.fetchAll(db).map { ("\($0.fileID):\($0.partIndex)", $0) }
+                uniqueKeysWithValues: allExistingChunkList.map { ("\($0.fileID):\($0.partIndex)", $0) }
             )
+            let existingChunksByFile = Dictionary(grouping: allExistingChunkList, by: \.fileID)
             var existingNotes = Dictionary(uniqueKeysWithValues: try NoteRecord.fetchAll(db).map { ($0.id, $0) })
             let existingAttachments = Set(try NoteAttachmentRecord.fetchAll(db).map { "\($0.noteID):\($0.fileID)" })
             var existingTombstones = Dictionary(
@@ -1992,11 +1994,14 @@ public final class DatabaseManager: Sendable {
             }
 
             let keptFileIDs = Set(keptFiles.map(\.id))
+            var rejectedOlderFileIDs = Set<String>()
             for var file in keptFiles {
                 if let ts = existingTombstones["file:\(file.id)"], ts.deletedAt >= file.updatedAt {
+                    rejectedOlderFileIDs.insert(file.id)
                     continue
                 }
                 if let rootTS = existingTombstones["file:\(file.canonicalRootID)"], rootTS.deletedAt >= file.updatedAt {
+                    rejectedOlderFileIDs.insert(file.id)
                     continue
                 }
                 if let fid = file.folderID, existingFolders[fid] == nil {
@@ -2004,6 +2009,8 @@ public final class DatabaseManager: Sendable {
                 }
                 if let existing = existingFiles[file.id] {
                     if existing.updatedAt > file.updatedAt {
+                        // Reject stale remote FileRecord AND block its stale chunks from tearing metadata!
+                        rejectedOlderFileIDs.insert(file.id)
                         continue
                     }
                     if existing.updatedAt == file.updatedAt
@@ -2012,11 +2019,19 @@ public final class DatabaseManager: Sendable {
                         && existing.deletedAt == file.deletedAt
                         && existing.isCurrentVersion == file.isCurrentVersion
                         && existing.size == file.size
+                        && existing.chunkSize == file.chunkSize
                         && existing.sha256 == file.sha256
                         && existing.isStarred == file.isStarred
                         && existing.versionNumber == file.versionNumber
-                        && existing.isEncrypted == file.isEncrypted {
+                        && existing.isEncrypted == file.isEncrypted
+                        && existing.encryptionVersion == file.encryptionVersion
+                        && existing.fileSaltHex == file.fileSaltHex
+                        && existing.isExternal == file.isExternal {
                         continue
+                    }
+                    // If underlying plaintext content changed for the same file ID, invalidate stale local cache row
+                    if existing.sha256 != file.sha256 || existing.size != file.size {
+                        try db.execute(sql: "DELETE FROM file_cache WHERE file_id = ?", arguments: [file.id])
                     }
                 }
                 file.changeSeq = try ensureChangeSeq()
@@ -2029,11 +2044,14 @@ public final class DatabaseManager: Sendable {
                     try Self.removeFTS(db, entityID: file.id, entityType: "file")
                 }
             }
-            for chunk in chunks where keptFileIDs.contains(chunk.fileID) {
+
+            var incomingPartsByFile: [String: Set<Int>] = [:]
+            for chunk in chunks where keptFileIDs.contains(chunk.fileID) && !rejectedOlderFileIDs.contains(chunk.fileID) {
                 if let targetChatID = expectedStorageChatID, targetChatID != 0, chunk.chatID != targetChatID {
                     continue
                 }
                 guard existingFiles[chunk.fileID] != nil else { continue }
+                incomingPartsByFile[chunk.fileID, default: []].insert(chunk.partIndex)
                 let cKey = "\(chunk.fileID):\(chunk.partIndex)"
                 if let existing = existingChunks[cKey],
                    existing.chunkID == chunk.chunkID,
@@ -2047,6 +2065,20 @@ public final class DatabaseManager: Sendable {
                 }
                 try chunk.save(db)
                 changedCount += 1
+            }
+
+            // Prune orphan tail chunks when a file was re-chunked/consolidated into fewer parts (e.g. 3 x 500 MB -> 1 x 1.9 GB)
+            for fileID in keptFileIDs where !rejectedOlderFileIDs.contains(fileID) {
+                guard let oldFileChunks = existingChunksByFile[fileID], !oldFileChunks.isEmpty else { continue }
+                guard let incomingParts = incomingPartsByFile[fileID], !incomingParts.isEmpty else { continue }
+                for oldChunk in oldFileChunks where !incomingParts.contains(oldChunk.partIndex) {
+                    try db.execute(
+                        sql: "DELETE FROM chunks WHERE file_id = ? AND part_index = ?",
+                        arguments: [fileID, oldChunk.partIndex]
+                    )
+                    _ = try ensureChangeSeq()
+                    changedCount += 1
+                }
             }
             for note in notes {
                 if let existing = existingNotes[note.id] {
@@ -2263,10 +2295,36 @@ public final class DatabaseManager: Sendable {
         }
     }
 
+    public enum MaintenanceCommitConflictError: Error, Sendable, Equatable {
+        case fileMissingOrTrashed
+        case concurrentChunkMutation
+    }
+
+    /// Lightweight O(1)-allocation crawler helper returning known chunk Telegram message IDs
+    /// and permanently deleted file tombstones for `storageChatID` (prevents 60s full-snapshot allocations
+    /// and prevents deleted external files from ever resurrecting).
+    public func fetchCrawlerExclusionSets(storageChatID: Int64) throws -> (knownMessageIDs: Set<Int64>, tombstonedFileIDs: Set<String>) {
+        try dbPool.read { db in
+            let msgIDs = try Int64.fetchAll(
+                db,
+                sql: "SELECT DISTINCT message_id FROM chunks WHERE chat_id = ?",
+                arguments: [storageChatID]
+            )
+            let tombIDs = try String.fetchAll(
+                db,
+                sql: "SELECT entity_id FROM deletion_tombstones WHERE entity_type = 'file' AND (storage_chat_id = ? OR storage_chat_id = 0)",
+                arguments: [storageChatID]
+            )
+            return (Set(msgIDs), Set(tombIDs))
+        }
+    }
+
     /// Atomically replaces all chunks & format/encryption metadata for `fileID` in-place,
-    /// preserving `id`, `canonicalRootID` (`versionOf`), `folderID`, `name`, `isStarred`, `createdAt`,
-    /// `versionNumber`, and `isCurrentVersion`. Returns the previous chunks so the caller can safely
-    /// delete unreferenced old Telegram messages ONLY AFTER the updated manifest v2 is published.
+    /// strictly preserving live `name`, `folderID`, `isStarred`, `createdAt`, `versionNumber`,
+    /// `versionOf`, and `isCurrentVersion` (so concurrent Finder or multi-Mac renames, moves, or `v2` uploads
+    /// are NEVER clobbered!). When `expectedOldMessageIDs` is supplied, verifies optimistic concurrency:
+    /// aborts with `MaintenanceCommitConflictError` if the file was trashed/deleted or its chunks were already
+    /// replaced concurrently while maintenance was downloading/uploading.
     @discardableResult
     public func replaceFileChunksInPlace(
         fileID: String,
@@ -2276,17 +2334,30 @@ public final class DatabaseManager: Sendable {
         isEncrypted: Bool,
         encryptionVersion: Int,
         fileSaltHex: String?,
-        clearExternalFlag: Bool
+        clearExternalFlag: Bool,
+        expectedOldMessageIDs: Set<Int64>? = nil
     ) throws -> [ChunkRecord] {
         try dbPool.write { db in
             guard var file = try FileRecord.fetchOne(db, key: fileID) else {
+                if expectedOldMessageIDs != nil {
+                    throw MaintenanceCommitConflictError.fileMissingOrTrashed
+                }
                 return []
+            }
+            if expectedOldMessageIDs != nil && file.deletedAt != nil {
+                throw MaintenanceCommitConflictError.fileMissingOrTrashed
             }
             let oldChunks = try ChunkRecord.fetchAll(
                 db,
                 sql: "SELECT * FROM chunks WHERE file_id = ? ORDER BY part_index ASC",
                 arguments: [fileID]
             )
+            if let expectedOldMessageIDs {
+                let liveIDs = Set(oldChunks.map(\.messageID))
+                if liveIDs != expectedOldMessageIDs {
+                    throw MaintenanceCommitConflictError.concurrentChunkMutation
+                }
+            }
 
             try db.execute(sql: "DELETE FROM chunks WHERE file_id = ?", arguments: [fileID])
             for var chunk in newChunks {
@@ -2302,7 +2373,8 @@ public final class DatabaseManager: Sendable {
             if clearExternalFlag {
                 file.isExternal = false
             }
-            file.updatedAt = Int64(Date().timeIntervalSince1970)
+            let now = Int64(Date().timeIntervalSince1970)
+            file.updatedAt = max(file.updatedAt + 1, now)
             file.changeSeq = try Self.allocateChangeSeq(db)
             try file.update(db)
 

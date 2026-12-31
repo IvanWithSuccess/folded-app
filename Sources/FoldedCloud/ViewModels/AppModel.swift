@@ -1129,8 +1129,10 @@ public final class AppModel {
                     if isManifestEncryptionEnabled {
                         try await manifestSync.pushManifestNow()
                     }
-                    lastGeneratedRecoveryKey = KeychainVault.exportRecoveryKey(promoted)
+                    let exportedKey = KeychainVault.exportRecoveryKey(promoted)
                     showBanner(L10n.tr("maint.banner.keyRotatedInstant"))
+                    try? await Task.sleep(for: .milliseconds(350))
+                    lastGeneratedRecoveryKey = exportedKey
                 } catch {
                     showBanner(error.localizedDescription, isError: true)
                 }
@@ -1151,6 +1153,7 @@ public final class AppModel {
 
         // Ensure master key exists for operations that encrypt or decrypt
         let needsKey = (operation == .encryptAll || operation == .decryptAll || (operation == .reformatStorage && options.applyEncryption))
+        var freshlyGeneratedRecoveryKey: String? = nil
         if needsKey && !keychain.hasMasterKey() {
             if operation == .decryptAll {
                 showBanner(L10n.tr("maint.err.noKeyForDecrypt"), isError: true)
@@ -1158,6 +1161,9 @@ public final class AppModel {
             }
             do {
                 try setupE2EEKey()
+                // Hold RecoveryKeySheet presentation briefly so macOS finishes dismissing StorageMaintenanceSheet first!
+                freshlyGeneratedRecoveryKey = lastGeneratedRecoveryKey
+                lastGeneratedRecoveryKey = nil
             } catch {
                 showBanner(error.localizedDescription, isError: true)
                 return
@@ -1166,12 +1172,20 @@ public final class AppModel {
 
         let preview = await previewMaintenanceSelection(operation: operation, options: options)
         guard !preview.files.isEmpty else {
+            if let freshlyGeneratedRecoveryKey {
+                try? await Task.sleep(for: .milliseconds(350))
+                lastGeneratedRecoveryKey = freshlyGeneratedRecoveryKey
+            }
             showBanner(L10n.tr("maint.banner.nothingToProcess"))
             return
         }
 
         do {
             try await maintenanceEngine.startJob(operation: operation, options: options, files: preview.files)
+            if let freshlyGeneratedRecoveryKey {
+                try? await Task.sleep(for: .milliseconds(350))
+                lastGeneratedRecoveryKey = freshlyGeneratedRecoveryKey
+            }
         } catch {
             showBanner(error.localizedDescription, isError: true)
         }
@@ -1522,6 +1536,15 @@ public final class AppModel {
             scheduleDaemonStateReload()
             return true
         } catch {
+            let isMissingKey = (error as? KeychainVaultError) == .keyNotFound
+                || (error as? CryptoEngineError) == .authenticationFailed
+            if isMissingKey {
+                let msg = error.localizedDescription
+                await MainActor.run {
+                    self.showBanner(msg, isError: true)
+                    self.notifyMissingEncryptionKey(message: msg)
+                }
+            }
             return false
         }
     }
@@ -1602,6 +1625,7 @@ public final class AppModel {
                 } else if autoInstallUpdates,
                           found.canAutoInstall,
                           activeTransferCount == 0,
+                          !isMaintenanceActive,
                           await updater.canReplaceCurrentBundle {
                     await installAvailableUpdate()
                 }

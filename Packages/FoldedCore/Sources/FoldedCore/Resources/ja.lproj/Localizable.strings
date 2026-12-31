@@ -548,3 +548,4 @@
 "versions.savingCopy" = "v%lld のコピーを保存中…";
 "versions.searchPlaceholder" = "ミラー内のファイルを検索…";
 "versions.title" = "バージョン履歴";
+"maint.sheet.ackKeyBackup" = "他の Mac や macOS の再インストール後に暗号化ファイルを開くにはリカバリキーが必要であることを理解しています。";

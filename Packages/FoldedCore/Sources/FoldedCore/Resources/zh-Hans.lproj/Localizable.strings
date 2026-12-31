@@ -548,3 +548,4 @@
 "versions.savingCopy" = "正在保存 v%lld 副本…";
 "versions.searchPlaceholder" = "在镜像中搜索文件…";
 "versions.title" = "版本历史";
+"maint.sheet.ackKeyBackup" = "我已了解：在其他 Mac 上或重装 macOS 后打开加密文件必须使用恢复密钥。";

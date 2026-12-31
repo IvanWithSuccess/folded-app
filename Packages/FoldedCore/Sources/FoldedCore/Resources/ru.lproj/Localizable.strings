@@ -548,3 +548,4 @@
 "versions.savingCopy" = "Сохранение копии v%lld…";
 "versions.searchPlaceholder" = "Поиск файла в зеркале…";
 "versions.title" = "История версий";
+"maint.sheet.ackKeyBackup" = "Я понимаю, что для открытия зашифрованных файлов на другом Mac или после переустановки macOS понадобится Ключ восстановления.";
