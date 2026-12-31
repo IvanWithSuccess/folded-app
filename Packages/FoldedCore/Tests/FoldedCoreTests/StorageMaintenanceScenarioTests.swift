@@ -494,5 +494,108 @@ struct StorageMaintenanceScenarioTests {
         )
         #expect(selectedRot.map(\.id) == ["f4"])
     }
+
+    @Test("Red-team audit gates: rotation promotion blocks on failures/missed uploads, anti-wipe lock blocks push, realistic ETA")
+    func auditHardeningPolicyGates() {
+        // 1. Key rotation promotion MUST block on ANY pending, failed, or missed new encrypted file
+        #expect(StorageMaintenancePolicy.canPromoteRotatedKey(pendingCount: 0, failedCount: 0, unrotatedNewEncryptedCount: 0) == true)
+        #expect(StorageMaintenancePolicy.canPromoteRotatedKey(pendingCount: 1, failedCount: 0, unrotatedNewEncryptedCount: 0) == false)
+        #expect(StorageMaintenancePolicy.canPromoteRotatedKey(pendingCount: 0, failedCount: 1, unrotatedNewEncryptedCount: 0) == false)
+        #expect(StorageMaintenancePolicy.canPromoteRotatedKey(pendingCount: 0, failedCount: 0, unrotatedNewEncryptedCount: 1) == false)
+
+        // 2. Anti-wipe lock strictly blocks manifest push when an encrypted manifest awaits Recovery Key
+        #expect(StorageMaintenancePolicy.canPushManifest(isLockedByEncryptedManifest: true) == false)
+        #expect(StorageMaintenancePolicy.canPushManifest(isLockedByEncryptedManifest: false) == true)
+
+        // 3. Realistic duration estimate incorporates BOTH bandwidth AND per-file Telegram API pacing
+        let emptyETA = StorageMaintenancePolicy.estimateDurationRange(fileCount: 0, totalBytes: 0)
+        #expect(emptyETA.minMinutes == 0 && emptyETA.maxMinutes == 0)
+
+        let tinySingleETA = StorageMaintenancePolicy.estimateDurationRange(fileCount: 1, totalBytes: 1024)
+        #expect(tinySingleETA.minMinutes >= 1 && tinySingleETA.maxMinutes >= tinySingleETA.minMinutes)
+
+        // 16,000 tiny files (~5 GB) MUST estimate hours (not naive ~10 minutes) because of Telegram pacing!
+        let largeLibraryETA = StorageMaintenancePolicy.estimateDurationRange(fileCount: 16_000, totalBytes: 5_000_000_000)
+        #expect(largeLibraryETA.minMinutes >= 290) // >= ~4.8 hours
+        #expect(largeLibraryETA.maxMinutes >= 600) // >= 10 hours conservative
+
+        // Single huge 10 GB file MUST estimate meaningful transfer bandwidth minutes
+        let hugeFileETA = StorageMaintenancePolicy.estimateDurationRange(fileCount: 1, totalBytes: 10 * 1024 * 1024 * 1024)
+        #expect(hugeFileETA.minMinutes >= 20)
+        #expect(hugeFileETA.maxMinutes >= 60)
+    }
+
+    @Test("SQLite retryFailedMaintenanceItems and enqueueUnqueuedEncryptedFilesForRotation close rotation crash/pause gaps")
+    func sqliteRotationRetryAndCatchUp() throws {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let chatID: Int64 = -100777888999
+
+        // Initial vault: 2 encrypted files (f1, f2) + 1 plaintext file (fPlain) + 1 trashed encrypted file (fTrash)
+        let f1 = FileRecord(id: "f1", name: "a.pdf", size: 1000, chunkSize: 10_000, storageChatID: chatID, isEncrypted: true, encryptionVersion: 1)
+        let f2 = FileRecord(id: "f2", name: "b.pdf", size: 2000, chunkSize: 10_000, storageChatID: chatID, isEncrypted: true, encryptionVersion: 1)
+        let fPlain = FileRecord(id: "fPlain", name: "open.txt", size: 500, chunkSize: 10_000, storageChatID: chatID, isEncrypted: false)
+        let fTrash = FileRecord(id: "fTrash", name: "del.pdf", size: 800, chunkSize: 10_000, storageChatID: chatID, isEncrypted: true, deletedAt: 1_700_000_000)
+
+        for (idx, file) in [f1, f2, fPlain, fTrash].enumerated() {
+            let chunk = ChunkRecord(
+                fileID: file.id, chatID: chatID, messageID: Int64(100 + idx), tdFileID: "td-\(idx)",
+                partIndex: 0, plainSize: file.size, storedSize: file.size
+            )
+            try db.saveFile(file, chunks: [chunk])
+        }
+
+        // Start a `.rotateKey` job covering f1 and f2
+        let job = MaintenanceJobRecord(
+            operation: .rotateKey,
+            status: .running,
+            options: MaintenanceOptions(includeVersions: true, applyEncryption: true),
+            storageChatID: chatID,
+            totalFiles: 2,
+            totalBytes: 3000
+        )
+        try db.createMaintenanceJob(job, items: [
+            MaintenanceJobItemRecord(fileID: "f1", fileName: "a.pdf", fileSize: 1000),
+            MaintenanceJobItemRecord(fileID: "f2", fileName: "b.pdf", fileSize: 2000)
+        ])
+
+        // f1 succeeds, f2 fails with an error
+        _ = try db.claimNextPendingMaintenanceItem()
+        _ = try db.completeMaintenanceItem(fileID: "f1", status: .done)
+        _ = try db.claimNextPendingMaintenanceItem()
+        let afterFail = try db.completeMaintenanceItem(fileID: "f2", status: .failed, errorMessage: "Temporary TDLib error")
+        #expect(afterFail?.failedFiles == 1)
+        #expect(afterFail?.remainingFiles == 0)
+
+        // Meanwhile, while the rotation was paused, user uploaded a BRAND NEW encrypted file `f3` (under the old active key!)
+        let f3 = FileRecord(id: "f3", name: "new_during_pause.pdf", size: 4000, chunkSize: 10_000, storageChatID: chatID, isEncrypted: true, encryptionVersion: 1)
+        try db.saveFile(f3, chunks: [
+            ChunkRecord(fileID: "f3", chatID: chatID, messageID: 200, tdFileID: "td-new", partIndex: 0, plainSize: 4000, storedSize: 4000)
+        ])
+
+        // Catch-up pass MUST discover ONLY `f3` (ignoring already-queued f1/f2, plaintext fPlain, and trashed fTrash)!
+        let caughtUp = try db.enqueueUnqueuedEncryptedFilesForRotation(storageChatID: chatID)
+        #expect(caughtUp == 1)
+        let jobAfterCatchUp = try #require(try db.fetchActiveMaintenanceJob())
+        #expect(jobAfterCatchUp.totalFiles == 3)
+        #expect(jobAfterCatchUp.totalBytes == 7000)
+        #expect(jobAfterCatchUp.remainingFiles == 1)
+
+        // Re-running catch-up is idempotent (0 new files)
+        #expect(try db.enqueueUnqueuedEncryptedFilesForRotation(storageChatID: chatID) == 0)
+
+        // Clicking "Retry Failed" resets f2 (`failed` -> `pending`) and clears `failedFiles = 0`
+        let resetCount = try db.retryFailedMaintenanceItems()
+        #expect(resetCount == 1)
+        let jobAfterRetry = try #require(try db.fetchActiveMaintenanceJob())
+        #expect(jobAfterRetry.failedFiles == 0)
+        #expect(jobAfterRetry.remainingFiles == 2) // both f2 and f3 are now pending!
+
+        let counts = try db.listMaintenanceItemCounts()
+        #expect(counts.done == 1)
+        #expect(counts.failed == 0)
+        #expect(counts.pending == 2)
+    }
 }
 

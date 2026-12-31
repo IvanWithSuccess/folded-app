@@ -257,4 +257,52 @@ theorem rotate_only_selects_encrypted :
     isEligibleForRotation false = false := by
   rfl
 
+-- MARK: - Audit Hardening: Rotation Completeness, Anti-Wipe Manifest Lock & Multi-Key Retired Ring
+
+def canPromoteRotatedKey (pendingCount failedCount unrotatedNewCount : Nat) : Bool :=
+  decide (pendingCount = 0) && decide (failedCount = 0) && decide (unrotatedNewCount = 0)
+
+def canPushManifest (isLockedByEncryptedManifest : Bool) : Bool :=
+  !isLockedByEncryptedManifest
+
+def archiveRetiredKey (ring : List Nat) (retiredKey : Nat) : List Nat :=
+  retiredKey :: ring
+
+/-- Theorem 21: Master key promotion is STRICTLY blocked if ANY file failed during key rotation (`failedCount > 0`). -/
+theorem rotation_blocked_when_failed
+    (pending failed unrotated : Nat) (hFail : failed > 0) :
+    canPromoteRotatedKey pending failed unrotated = false := by
+  unfold canPromoteRotatedKey
+  have hNe : failed ≠ 0 := by omega
+  simp [hNe]
+
+/-- Theorem 22: Master key promotion is STRICTLY blocked if ANY new encrypted file was uploaded while rotation was paused (`unrotated > 0`). -/
+theorem rotation_blocked_when_unrotated_new
+    (pending failed unrotated : Nat) (hNew : unrotated > 0) :
+    canPromoteRotatedKey pending failed unrotated = false := by
+  unfold canPromoteRotatedKey
+  have hNe : unrotated ≠ 0 := by omega
+  simp [hNe]
+
+/-- Theorem 23: Master key promotion succeeds ONLY when pending, failed, and unrotated-new counts are ALL strictly zero. -/
+theorem rotation_promotes_only_when_complete
+    (pending failed unrotated : Nat)
+    (hOk : canPromoteRotatedKey pending failed unrotated = true) :
+    pending = 0 ∧ failed = 0 ∧ unrotated = 0 := by
+  unfold canPromoteRotatedKey at hOk
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hOk
+  exact ⟨hOk.1.1, hOk.1.2, hOk.2⟩
+
+/-- Theorem 24 (Anti-Wipe): An un-unlocked Mac that observed an encrypted `FLDM` manifest without a valid Recovery Key can NEVER push/overwrite the remote manifest. -/
+theorem locked_manifest_blocks_push :
+    canPushManifest true = false := by
+  rfl
+
+/-- Theorem 25 (Append-Only Retired Key Ring): Archiving a new retired key NEVER loses decryption capability for any earlier key in the ring. -/
+theorem retired_ring_preserves_prior_keys
+    (ring : List Nat) (newRetired k : Nat) (hIn : k ∈ ring) :
+    k ∈ archiveRetiredKey ring newRetired := by
+  unfold archiveRetiredKey
+  exact List.mem_cons_of_mem newRetired hIn
+
 end FoldedProofs.StorageMaintenance

@@ -682,6 +682,8 @@ public final class AppModel {
         try? FileManager.default.removeItem(at: paths.thumbnailsDirectory)
         try? FileManager.default.removeItem(at: paths.tempDirectory)
         try? FileManager.default.removeItem(at: paths.rootDirectory.appendingPathComponent(FoldedManifestV2.fileName))
+        try? FileManager.default.removeItem(at: paths.rootDirectory.appendingPathComponent(FoldedManifestV2.encryptedFileName))
+        keychain.deletePendingRotationKey()
         try? paths.ensureDirectoriesExist()
         try? database.purgeAllUserData()
         await spotlight.purgeAll()
@@ -760,6 +762,10 @@ public final class AppModel {
 
     public func importRecoveryKey(_ formatted: String) throws {
         let key = try KeychainVault.importRecoveryKey(formatted)
+        if let previous = try? keychain.loadMasterKey(),
+           KeychainVault.keyFingerprint(previous) != KeychainVault.keyFingerprint(key) {
+            try? keychain.archiveKeyToRetiredRing(previous)
+        }
         try keychain.saveMasterKey(key)
         isE2EEEnabled = true
         try? database.setSetting(key: "e2ee_enabled", value: "1")
@@ -1098,11 +1104,21 @@ public final class AppModel {
 
         // Special handling for Master Key Rotation
         if operation == .rotateKey {
+            guard !manifestRequiresRecoveryKey else {
+                showBanner(L10n.tr("error.manifest.keyRequired"), isError: true)
+                return
+            }
             guard keychain.hasMasterKey() else {
                 showBanner(L10n.tr("maint.err.noKeyForDecrypt"), isError: true)
                 return
             }
-            let preview = await previewMaintenanceSelection(operation: .rotateKey, options: options)
+            // Key rotation ALWAYS covers historical encrypted versions so no version stays stranded on the old key
+            var rotateOpts = options
+            rotateOpts.includeVersions = true
+            rotateOpts.scopeFolderID = nil
+            rotateOpts.applyEncryption = true
+
+            let preview = await previewMaintenanceSelection(operation: .rotateKey, options: rotateOpts)
             if preview.files.isEmpty {
                 // Zero encrypted files -> instant zero-network key rotation!
                 do {
@@ -1111,7 +1127,7 @@ public final class AppModel {
                     let promoted = try keychain.promotePendingRotationKeyToActive()
                     await transferEngine.updateEncryption(enabled: isE2EEEnabled, masterKey: promoted)
                     if isManifestEncryptionEnabled {
-                        try? await manifestSync.pushManifestNow()
+                        try await manifestSync.pushManifestNow()
                     }
                     lastGeneratedRecoveryKey = KeychainVault.exportRecoveryKey(promoted)
                     showBanner(L10n.tr("maint.banner.keyRotatedInstant"))
@@ -1126,7 +1142,7 @@ public final class AppModel {
                     let newKey = CryptoEngine.generateMasterKey()
                     try keychain.savePendingRotationKey(newKey)
                 }
-                try await maintenanceEngine.startJob(operation: .rotateKey, options: options, files: preview.files)
+                try await maintenanceEngine.startJob(operation: .rotateKey, options: rotateOpts, files: preview.files)
             } catch {
                 showBanner(error.localizedDescription, isError: true)
             }
@@ -1162,31 +1178,40 @@ public final class AppModel {
     }
 
     public func setManifestEncryptionEnabled(_ enabled: Bool) async {
-        if enabled {
-            if !keychain.hasMasterKey() {
-                do {
-                    try setupE2EEKey()
-                } catch {
-                    showBanner(error.localizedDescription, isError: true)
-                    return
-                }
-            }
-            isManifestEncryptionEnabled = true
-            try? database.setSetting(key: "encrypt_manifest", value: "1")
-            await manifestSync.setEncryptManifest(true)
-            if storageChatID != 0 {
-                try? await manifestSync.pushManifestNow()
-            }
-            showBanner(L10n.tr("maint.banner.manifestEncEnabled"))
-        } else {
-            isManifestEncryptionEnabled = false
-            try? database.setSetting(key: "encrypt_manifest", value: "0")
-            await manifestSync.setEncryptManifest(false)
-            if storageChatID != 0 {
-                try? await manifestSync.pushManifestNow()
-            }
-            showBanner(L10n.tr("maint.banner.manifestEncDisabled"))
+        guard !manifestRequiresRecoveryKey else {
+            showBanner(L10n.tr("error.manifest.keyRequired"), isError: true)
+            return
         }
+        let previous = isManifestEncryptionEnabled
+
+        if enabled && !keychain.hasMasterKey() {
+            do {
+                try setupE2EEKey()
+            } catch {
+                showBanner(error.localizedDescription, isError: true)
+                return
+            }
+        }
+
+        // Apply remotely FIRST (fail-closed): if offline or Telegram upload fails, revert cleanly!
+        await manifestSync.setEncryptManifest(enabled)
+        do {
+            if storageChatID != 0 {
+                try await manifestSync.pushManifestNow()
+            }
+            isManifestEncryptionEnabled = enabled
+            try? database.setSetting(key: "encrypt_manifest", value: enabled ? "1" : "0")
+            showBanner(enabled ? L10n.tr("maint.banner.manifestEncEnabled") : L10n.tr("maint.banner.manifestEncDisabled"))
+        } catch {
+            await manifestSync.setEncryptManifest(previous)
+            isManifestEncryptionEnabled = previous
+            try? database.setSetting(key: "encrypt_manifest", value: previous ? "1" : "0")
+            showBanner(L10n.tr("maint.err.manifestEncFailed", error.localizedDescription), isError: true)
+        }
+    }
+
+    public func retryFailedMaintenance() async {
+        await maintenanceEngine.retryFailedItems()
     }
 
     public func pauseMaintenance() async {
@@ -1541,13 +1566,14 @@ public final class AppModel {
             autoInstallUpdates = false
             try? database.setSetting(key: "auto_install_updates", value: "0")
         }
-        Task {
+        Task { [weak self] in
+            guard let self else { return }
             if enabled {
-                await updater.startPeriodicChecks { [weak self] in
+                await self.updater.startPeriodicChecks { [weak self] in
                     await self?.checkForUpdates(manual: false)
                 }
             } else {
-                await updater.stopPeriodicChecks()
+                await self.updater.stopPeriodicChecks()
             }
         }
     }

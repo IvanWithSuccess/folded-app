@@ -528,5 +528,40 @@ public enum StorageMaintenancePolicy {
     ) -> (done: Int, skipped: Int, failed: Int, pending: Int) {
         (done: done, skipped: skipped, failed: failed, pending: pending + inProgress)
     }
+
+    /// Strict promotion safety gate for Master Key Rotation:
+    /// A staged rotation key may ONLY replace the active master key when ZERO items remain pending,
+    /// ZERO items failed, and ZERO newly uploaded encrypted files were missed during pause!
+    public static func canPromoteRotatedKey(
+        pendingCount: Int,
+        failedCount: Int,
+        unrotatedNewEncryptedCount: Int
+    ) -> Bool {
+        pendingCount == 0 && failedCount == 0 && unrotatedNewEncryptedCount == 0
+    }
+
+    /// Strict anti-wipe manifest push guard: an un-unlocked device (that saw an encrypted `FLDM` manifest
+    /// without a valid Recovery Key) MUST NEVER push its empty local database over the remote encrypted manifest!
+    public static func canPushManifest(isLockedByEncryptedManifest: Bool) -> Bool {
+        !isLockedByEncryptedManifest
+    }
+
+    /// Realistic duration estimate (in minutes) accounting for BOTH round-trip transfer bandwidth
+    /// (download + upload ~2–8 MB/s effective on Telegram MTProto) AND per-file API pacing / FloodWait overhead
+    /// (~1.2–2.6s per file so 16,000 tiny files never falsely estimate "5 minutes"!).
+    public static func estimateDurationRange(fileCount: Int, totalBytes: Int64) -> (minMinutes: Int, maxMinutes: Int) {
+        guard fileCount > 0 else { return (0, 0) }
+        let safeBytes = Double(max(0, totalBytes))
+        let count = Double(fileCount)
+
+        // Optimistic: 8 MB/s round-trip effective + 1.1s API/pacing per file
+        let fastSeconds = (safeBytes / (8.0 * 1024 * 1024)) + (count * 1.1)
+        // Conservative: 2.5 MB/s round-trip effective + 2.6s API/FloodWait margin per file
+        let slowSeconds = (safeBytes / (2.5 * 1024 * 1024)) + (count * 2.6)
+
+        let minMin = max(1, Int(ceil(fastSeconds / 60.0)))
+        let maxMin = max(minMin, Int(ceil(slowSeconds / 60.0)))
+        return (minMin, maxMin)
+    }
 }
 

@@ -2609,5 +2609,78 @@ public final class DatabaseManager: Sendable {
             return (done, skipped, failed, inProg, pending)
         }
     }
+
+    /// Resets all `failed` items of a maintenance job back to `pending` so the user can retry cleanly.
+    @discardableResult
+    public func retryFailedMaintenanceItems(jobID: String = MaintenanceJobRecord.activeJobID) throws -> Int {
+        try dbPool.write { db in
+            let now = Int64(Date().timeIntervalSince1970)
+            let count = try Int.fetchOne(
+                db,
+                sql: "SELECT COUNT(*) FROM maintenance_job_items WHERE job_id = ? AND status = 'failed'",
+                arguments: [jobID]
+            ) ?? 0
+            guard count > 0 else { return 0 }
+            try db.execute(
+                sql: "UPDATE maintenance_job_items SET status = 'pending', error_message = NULL, updated_at = ? WHERE job_id = ? AND status = 'failed'",
+                arguments: [now, jobID]
+            )
+            try db.execute(
+                sql: "UPDATE maintenance_jobs SET failed_files = 0, last_error = NULL, updated_at = ? WHERE id = ?",
+                arguments: [now, jobID]
+            )
+            return count
+        }
+    }
+
+    /// Finds encrypted files in `storageChatID` that were uploaded/added AFTER a key-rotation job started
+    /// (e.g. while paused) and therefore were not yet included in `maintenance_job_items`, enqueuing them cleanly.
+    @discardableResult
+    public func enqueueUnqueuedEncryptedFilesForRotation(
+        jobID: String = MaintenanceJobRecord.activeJobID,
+        storageChatID: Int64
+    ) throws -> Int {
+        try dbPool.write { db in
+            let missed = try FileRecord.fetchAll(
+                db,
+                sql: """
+                SELECT f.* FROM files f
+                WHERE f.storage_chat_id = ?
+                  AND f.deleted_at IS NULL
+                  AND f.is_encrypted = 1
+                  AND EXISTS (SELECT 1 FROM chunks c WHERE c.file_id = f.id)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM maintenance_job_items i
+                      WHERE i.job_id = ? AND i.file_id = f.id
+                  )
+                ORDER BY f.size ASC
+                """,
+                arguments: [storageChatID, jobID]
+            )
+            guard !missed.isEmpty else { return 0 }
+            let now = Int64(Date().timeIntervalSince1970)
+            var addedBytes: Int64 = 0
+            for f in missed {
+                try db.execute(
+                    sql: """
+                    INSERT OR IGNORE INTO maintenance_job_items (
+                        job_id, file_id, file_name, file_size, status, error_message, updated_at
+                    ) VALUES (?, ?, ?, ?, 'pending', NULL, ?)
+                    """,
+                    arguments: [jobID, f.id, f.name, f.size, now]
+                )
+                addedBytes += f.size
+            }
+            try db.execute(
+                sql: """
+                UPDATE maintenance_jobs
+                SET total_files = total_files + ?, total_bytes = total_bytes + ?, updated_at = ?
+                WHERE id = ?
+                """,
+                arguments: [missed.count, addedBytes, now, jobID]
+            )
+            return missed.count
+        }
+    }
 }
 

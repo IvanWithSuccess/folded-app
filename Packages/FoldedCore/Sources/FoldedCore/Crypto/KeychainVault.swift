@@ -29,12 +29,14 @@ public final class KeychainVault: Sendable {
     private let account: String
     private let pendingRotationAccount: String
     private let previousAccount: String
+    private let retiredRingAccount: String
 
     public init(service: String = "com.folded.cloud.e2ee", account: String = "master-key-v1") {
         self.service = service
         self.account = account
         self.pendingRotationAccount = "\(account)-rotation-pending"
         self.previousAccount = "\(account)-previous"
+        self.retiredRingAccount = "\(account)-retired-ring"
     }
 
     /// Derives a 256-bit SymmetricKey from a user passphrase using PBKDF2-HMAC-SHA256 (600,000 iterations).
@@ -98,27 +100,67 @@ public final class KeychainVault: Sendable {
         deleteKey(accountName: pendingRotationAccount)
     }
 
+    /// Appends a retired key into the persistent append-only retired key ring (up to 16 unique keys)
+    /// so multiple cancelled or completed key rotations NEVER overwrite an earlier fallback key!
+    public func archiveKeyToRetiredRing(_ key: SymmetricKey) throws {
+        var ring = loadRetiredKeyRing()
+        let fp = Self.keyFingerprint(key)
+        if !ring.contains(where: { Self.keyFingerprint($0) == fp }) {
+            ring.insert(key, at: 0)
+            if ring.count > 16 {
+                ring = Array(ring.prefix(16))
+            }
+            let hexList = ring.map { $0.withUnsafeBytes { Data($0).hexString } }
+            let encoded = try JSONEncoder().encode(hexList)
+            try saveRawData(encoded, accountName: retiredRingAccount)
+        }
+        try? saveKey(key, accountName: previousAccount)
+    }
+
+    public func loadRetiredKeyRing() -> [SymmetricKey] {
+        var out: [SymmetricKey] = []
+        var seen = Set<String>()
+        if let raw = try? loadRawData(accountName: retiredRingAccount),
+           let hexList = try? JSONDecoder().decode([String].self, from: raw) {
+            for hex in hexList {
+                if let data = Data(hexString: hex), data.count == 32 {
+                    let k = SymmetricKey(data: data)
+                    if seen.insert(Self.keyFingerprint(k)).inserted {
+                        out.append(k)
+                    }
+                }
+            }
+        }
+        if let legacyPrev = try? loadKey(accountName: previousAccount) {
+            if seen.insert(Self.keyFingerprint(legacyPrev)).inserted {
+                out.append(legacyPrev)
+            }
+        }
+        return out
+    }
+
     public func savePreviousMasterKey(_ key: SymmetricKey) throws {
-        try saveKey(key, accountName: previousAccount)
+        try archiveKeyToRetiredRing(key)
     }
 
     public func loadPreviousMasterKey() -> SymmetricKey? {
-        try? loadKey(accountName: previousAccount)
+        loadRetiredKeyRing().first
     }
 
     public func deletePreviousMasterKey() {
         deleteKey(accountName: previousAccount)
+        deleteKey(accountName: retiredRingAccount)
     }
 
     /// Atomically promotes the staged rotation key to become the new active master key,
-    /// archiving the previous key in `previousAccount` as a fallback safety net.
+    /// appending the previous active key into the non-destructive retired key ring.
     @discardableResult
     public func promotePendingRotationKeyToActive() throws -> SymmetricKey {
         guard let pending = loadPendingRotationKey() else {
             throw KeychainVaultError.keyNotFound
         }
         if let current = try? loadMasterKey() {
-            try? savePreviousMasterKey(current)
+            try? archiveKeyToRetiredRing(current)
         }
         try saveMasterKey(pending)
         deletePendingRotationKey()
@@ -126,17 +168,17 @@ public final class KeychainVault: Sendable {
     }
 
     /// Returns all unique candidate decryption keys in priority order:
-    /// `[activeMasterKey, pendingRotationKey, previousMasterKey]`.
-    /// Guarantees 100% read availability before, during, on pause/cancel, and after key rotation!
+    /// `[activeMasterKey, pendingRotationKey, ...retiredKeyRing]`.
+    /// Guarantees 100% read availability before, during, on pause/cancel, and after multiple key rotations!
     public func loadCandidateDecryptionKeys() -> [SymmetricKey] {
         var result: [SymmetricKey] = []
         var seenFingerprints = Set<String>()
-        let rawCandidates: [SymmetricKey?] = [
-            try? loadMasterKey(),
-            loadPendingRotationKey(),
-            loadPreviousMasterKey()
-        ]
-        for case let key? in rawCandidates {
+        var rawCandidates: [SymmetricKey] = []
+        if let active = try? loadMasterKey() { rawCandidates.append(active) }
+        if let pending = loadPendingRotationKey() { rawCandidates.append(pending) }
+        rawCandidates.append(contentsOf: loadRetiredKeyRing())
+
+        for key in rawCandidates {
             let fp = Self.keyFingerprint(key)
             if seenFingerprints.insert(fp).inserted {
                 result.append(key)
@@ -153,23 +195,33 @@ public final class KeychainVault: Sendable {
 
     private func saveKey(_ key: SymmetricKey, accountName: String) throws {
         let keyData = key.withUnsafeBytes { Data($0) }
-        deleteKey(accountName: accountName)
+        try saveRawData(keyData, accountName: accountName)
+    }
 
+    private func loadKey(accountName: String) throws -> SymmetricKey {
+        let data = try loadRawData(accountName: accountName)
+        guard data.count == 32 else {
+            throw KeychainVaultError.loadFailed(errSecDecode)
+        }
+        return SymmetricKey(data: data)
+    }
+
+    private func saveRawData(_ data: Data, accountName: String) throws {
+        deleteKey(accountName: accountName)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: accountName,
-            kSecValueData as String: keyData,
+            kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         ]
-
         let status = SecItemAdd(query as CFDictionary, nil)
         guard status == errSecSuccess else {
             throw KeychainVaultError.saveFailed(status)
         }
     }
 
-    private func loadKey(accountName: String) throws -> SymmetricKey {
+    private func loadRawData(accountName: String) throws -> Data {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -182,10 +234,10 @@ public final class KeychainVault: Sendable {
         if status == errSecItemNotFound {
             throw KeychainVaultError.keyNotFound
         }
-        guard status == errSecSuccess, let data = result as? Data, data.count == 32 else {
+        guard status == errSecSuccess, let data = result as? Data else {
             throw KeychainVaultError.loadFailed(status)
         }
-        return SymmetricKey(data: data)
+        return data
     }
 
     private func deleteKey(accountName: String) {

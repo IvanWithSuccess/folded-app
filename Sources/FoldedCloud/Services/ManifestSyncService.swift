@@ -17,6 +17,7 @@ public actor ManifestSyncService {
 
     private var storageChatID: Int64 = 0
     private var encryptManifest: Bool = false
+    private var isLockedByEncryptedManifest: Bool = false
     private var debounceTask: Task<Void, Never>?
     private var remoteRefreshTask: Task<Void, Never>?
     private var crawlerTask: Task<Void, Never>?
@@ -45,6 +46,9 @@ public actor ManifestSyncService {
         onEncryptedManifestKeyRequired: (@Sendable () async -> Void)? = nil,
         onManifestDecryptionState: (@Sendable (Bool, Bool) async -> Void)? = nil
     ) {
+        if self.storageChatID != chatID {
+            self.isLockedByEncryptedManifest = false
+        }
         self.storageChatID = chatID
         self.encryptManifest = encryptManifest
         if let onFilesUpdated {
@@ -86,6 +90,10 @@ public actor ManifestSyncService {
 
     public func pushManifestNow() async throws {
         guard storageChatID != 0 else { return }
+        // Hard anti-wipe guard: NEVER overwrite or delete a remote encrypted manifest from an un-unlocked Mac!
+        guard StorageMaintenancePolicy.canPushManifest(isLockedByEncryptedManifest: isLockedByEncryptedManifest) else {
+            throw ManifestCodecError.encryptedManifestKeyRequired
+        }
         if isSyncing {
             hasPendingPush = true
             return
@@ -128,25 +136,39 @@ public actor ManifestSyncService {
                     priority: 24
                 ) {
                     let candidateKeys = KeychainVault().loadCandidateDecryptionKeys()
-                    let mergedChanges = (try? await Task.detached(priority: .utility) { () -> Int in
-                        let data = try Data(contentsOf: localURL)
-                        let decoded = try ManifestCodec.decodeAny(
-                            data,
-                            savedMessagesChatID: savedChatID,
-                            targetStorageChatID: targetChat,
-                            candidateKeys: candidateKeys
-                        )
-                        let m = decoded.manifest
-                        return try db.importManifestSnapshot(
-                            folders: m.folders,
-                            files: m.files,
-                            chunks: m.chunks,
-                            notes: m.notes,
-                            attachments: m.noteAttachments,
-                            tombstones: m.tombstones,
-                            expectedStorageChatID: targetChat
-                        )
-                    }.value) ?? 0
+                    let mergedChanges: Int
+                    do {
+                        mergedChanges = try await Task.detached(priority: .utility) { () throws -> Int in
+                            let data = try Data(contentsOf: localURL)
+                            let decoded = try ManifestCodec.decodeAny(
+                                data,
+                                savedMessagesChatID: savedChatID,
+                                targetStorageChatID: targetChat,
+                                candidateKeys: candidateKeys
+                            )
+                            let m = decoded.manifest
+                            return try db.importManifestSnapshot(
+                                folders: m.folders,
+                                files: m.files,
+                                chunks: m.chunks,
+                                notes: m.notes,
+                                attachments: m.noteAttachments,
+                                tombstones: m.tombstones,
+                                expectedStorageChatID: targetChat
+                            )
+                        }.value
+                    } catch ManifestCodecError.encryptedManifestKeyRequired,
+                            ManifestCodecError.encryptedManifestDecryptionFailed {
+                        // CRITICAL: Remote manifest is encrypted and we don't have its Recovery Key.
+                        // Lock pushes immediately and abort so we NEVER wipe remote encrypted metadata!
+                        self.isLockedByEncryptedManifest = true
+                        if let onEncryptedManifestKeyRequired {
+                            await onEncryptedManifestKeyRequired()
+                        }
+                        throw ManifestCodecError.encryptedManifestKeyRequired
+                    } catch {
+                        mergedChanges = 0
+                    }
                     if mergedChanges > 0 {
                         await registrar.scheduleSignalChanges()
                         if let onFilesUpdated {
@@ -158,7 +180,16 @@ public actor ManifestSyncService {
         }
 
         let shouldEncrypt = self.encryptManifest
-        let activeMasterKey: SymmetricKey? = shouldEncrypt ? (try? KeychainVault().loadMasterKey()) : nil
+        let activeMasterKey: SymmetricKey?
+        if shouldEncrypt {
+            // Fail closed: NEVER silently downgrade an encrypted manifest to plaintext if Keychain is unavailable!
+            guard let key = try? KeychainVault().loadMasterKey() else {
+                throw ManifestCodecError.encryptedManifestKeyRequired
+            }
+            activeMasterKey = key
+        } else {
+            activeMasterKey = nil
+        }
         let effectiveEncrypt = shouldEncrypt && (activeMasterKey != nil)
         let manifestURL = paths.rootDirectory.appendingPathComponent(
             effectiveEncrypt ? FoldedManifestV2.encryptedFileName : FoldedManifestV2.fileName
@@ -285,6 +316,7 @@ public actor ManifestSyncService {
                 }.value
 
                 foundAnyV2Manifest = true
+                self.isLockedByEncryptedManifest = false
                 if wasEncryptedEnvelope && !self.encryptManifest {
                     self.encryptManifest = true
                     try? database.setSetting(key: "encrypt_manifest", value: "1")
@@ -304,6 +336,7 @@ public actor ManifestSyncService {
             } catch ManifestCodecError.encryptedManifestKeyRequired,
                     ManifestCodecError.encryptedManifestDecryptionFailed {
                 foundAnyV2Manifest = true
+                self.isLockedByEncryptedManifest = true
                 if let onEncryptedManifestKeyRequired {
                     await onEncryptedManifestKeyRequired()
                 }
@@ -469,7 +502,7 @@ public actor ManifestSyncService {
                 plainSize: docMsg.fileSize,
                 storedSize: docMsg.fileSize
             )
-            try? database.saveFile(fileRec, chunks: [chunk])
+            _ = try? database.saveFile(fileRec, chunks: [chunk])
             discoveredAny = true
         }
 
@@ -704,6 +737,18 @@ public actor CloudMaintenanceEngine {
         await launchWorker(for: job)
     }
 
+    /// Resets any `failed` items back to `pending` and resumes execution (critical for completing key rotation cleanly).
+    public func retryFailedItems() async {
+        guard workerTask == nil else { return }
+        guard let job = try? database.fetchActiveMaintenanceJob() else { return }
+        let retried = (try? database.retryFailedMaintenanceItems(jobID: job.id)) ?? 0
+        guard retried > 0 else {
+            await resumeJob()
+            return
+        }
+        await resumeJob()
+    }
+
     public func pauseJob() async {
         workerTask?.cancel()
         workerTask = nil
@@ -714,6 +759,7 @@ public actor CloudMaintenanceEngine {
             try? database.resetInProgressMaintenanceItems(jobID: job.id)
             // Persist manifest & drain safely verified old chunks for items already finished before pause
             await flushPendingDeletesWithManifest(job: job)
+            await registrar.signalChanges()
             try? database.updateMaintenanceJobStatus(jobID: job.id, status: .paused, lastError: nil, wasInterrupted: false)
             if let refreshed = try? database.fetchActiveMaintenanceJob() {
                 job = refreshed
@@ -848,10 +894,44 @@ public actor CloudMaintenanceEngine {
             }
 
             guard let item = try? database.claimNextPendingMaintenanceItem(jobID: jobID) else {
-                // All items processed! For key rotation, promote staged key BEFORE final manifest push
-                // so an encrypted manifest (`FLDM`) is immediately re-sealed with the brand-new active key!
+                // Before finalizing a key rotation:
+                // 1) Catch any encrypted files that were uploaded while rotation was paused!
+                // 2) NEVER promote the new key if any encrypted files failed rotation — pause so user can retry!
                 var rotatedRecoveryKey: String? = nil
                 if job.operation == .rotateKey {
+                    let newlyAdded = (try? database.enqueueUnqueuedEncryptedFilesForRotation(
+                        jobID: jobID,
+                        storageChatID: job.storageChatID
+                    )) ?? 0
+                    if newlyAdded > 0 {
+                        continue
+                    }
+
+                    let counts = (try? database.listMaintenanceItemCounts(jobID: jobID))
+                        ?? (done: 0, skipped: 0, failed: max(1, job.failedFiles), inProgress: 0, pending: 0)
+                    if !StorageMaintenancePolicy.canPromoteRotatedKey(
+                        pendingCount: counts.pending + counts.inProgress,
+                        failedCount: counts.failed,
+                        unrotatedNewEncryptedCount: 0
+                    ) {
+                        await flushPendingDeletesWithManifest(job: job)
+                        let blockedMsg = L10n.tr("maint.err.rotateBlockedByFailures", Int64(counts.failed))
+                        try? database.updateMaintenanceJobStatus(jobID: jobID, status: .paused, lastError: blockedMsg, wasInterrupted: false)
+                        if let pausedJob = try? database.fetchActiveMaintenanceJob(jobID: jobID) {
+                            let snap = MaintenanceProgressSnapshot(
+                                job: pausedJob,
+                                currentFileName: nil,
+                                currentPhase: .idle,
+                                currentFileFraction: 0,
+                                statusDetail: blockedMsg
+                            )
+                            activeSnapshot = snap
+                            await emitSnapshot(snap)
+                        }
+                        if let onResumeMirrors { await onResumeMirrors() }
+                        return
+                    }
+
                     let vault = KeychainVault()
                     if let newActiveKey = try? vault.promotePendingRotationKeyToActive() {
                         let encEnabled = ((try? database.getSetting(key: "e2ee_enabled")) == "1")

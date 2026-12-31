@@ -17,6 +17,7 @@ struct SettingsView: View {
     @State private var isLoggingOut: Bool = false
     @State private var activeMaintenanceSheet: MaintenanceSheetMode? = nil
     @State private var showManifestRebuildSheet: Bool = false
+    @State private var pendingManifestEncryptToggle: ManifestEncryptTogglePrompt? = nil
 
     private var chunkPresets: [(label: String, gb: Double)] {
         let maxGB = (model.userProfile?.isPremium == true) ? 3.9 : 1.9
@@ -257,6 +258,10 @@ struct SettingsView: View {
         }
         .sheet(isPresented: $showManifestRebuildSheet) {
             ManifestRebuildSheet()
+                .environment(model)
+        }
+        .sheet(item: $pendingManifestEncryptToggle) { prompt in
+            ManifestEncryptionConfirmSheet(enabling: prompt.enabling)
                 .environment(model)
         }
     }
@@ -879,7 +884,7 @@ struct SettingsView: View {
                     }
                 }
                 .buttonStyle(.bordered)
-                .disabled(model.isRebuildingManifest || model.isMaintenanceActive || model.storageChatID == 0)
+                .disabled(model.isRebuildingManifest || model.isMaintenanceActive || model.storageChatID == 0 || model.manifestRequiresRecoveryKey)
             }
 
             Divider().padding(.leading, 48)
@@ -894,12 +899,16 @@ struct SettingsView: View {
                     activeMaintenanceSheet = MaintenanceSheetMode(operation: .reformatStorage)
                 }
                 .buttonStyle(.bordered)
-                .disabled(model.maintenanceSnapshot != nil || model.storageChatID == 0 || audit.totalActiveFiles == 0)
+                .disabled(model.maintenanceSnapshot != nil || model.storageChatID == 0 || audit.totalActiveFiles == 0 || model.manifestRequiresRecoveryKey)
             }
         }
     }
 
     // MARK: - Encryption (E2EE)
+
+    private var isRotationJobPending: Bool {
+        model.maintenanceSnapshot?.job.operation == .rotateKey
+    }
 
     private var encryptionSection: some View {
         SettingsGroup(
@@ -918,7 +927,7 @@ struct SettingsView: View {
                 ))
                 .toggleStyle(.switch)
                 .labelsHidden()
-                .disabled(model.isMaintenanceActive)
+                .disabled(model.isMaintenanceActive || isRotationJobPending)
             }
 
             Divider().padding(.leading, 48)
@@ -931,11 +940,13 @@ struct SettingsView: View {
             ) {
                 Toggle("", isOn: Binding(
                     get: { model.isManifestEncryptionEnabled },
-                    set: { val in Task { await model.setManifestEncryptionEnabled(val) } }
+                    set: { newVal in
+                        pendingManifestEncryptToggle = ManifestEncryptTogglePrompt(enabling: newVal)
+                    }
                 ))
                 .toggleStyle(.switch)
                 .labelsHidden()
-                .disabled(model.isMaintenanceActive || model.storageChatID == 0)
+                .disabled(model.isMaintenanceActive || isRotationJobPending || model.storageChatID == 0 || model.manifestRequiresRecoveryKey)
             }
 
             Divider().padding(.leading, 48)
@@ -962,12 +973,14 @@ struct SettingsView: View {
                             try? model.setupE2EEKey()
                         }
                         .buttonStyle(.borderedProminent)
+                        .disabled(isRotationJobPending)
                     }
 
                     Button(L10n.tr("settings.importEllipsis")) {
                         showImportKeySheet = true
                     }
                     .buttonStyle(.bordered)
+                    .disabled(isRotationJobPending)
                 }
             }
 
@@ -1013,7 +1026,7 @@ struct SettingsView: View {
                     activeMaintenanceSheet = MaintenanceSheetMode(operation: .encryptAll)
                 }
                 .buttonStyle(.bordered)
-                .disabled(model.maintenanceSnapshot != nil || model.storageChatID == 0 || audit.unencryptedFiles == 0)
+                .disabled(model.maintenanceSnapshot != nil || model.storageChatID == 0 || audit.unencryptedFiles == 0 || model.manifestRequiresRecoveryKey)
             }
 
             Divider().padding(.leading, 48)
@@ -1030,7 +1043,7 @@ struct SettingsView: View {
                     activeMaintenanceSheet = MaintenanceSheetMode(operation: .decryptAll)
                 }
                 .buttonStyle(.bordered)
-                .disabled(model.maintenanceSnapshot != nil || model.storageChatID == 0 || audit.encryptedFiles == 0 || !model.keychain.hasMasterKey())
+                .disabled(model.maintenanceSnapshot != nil || model.storageChatID == 0 || audit.encryptedFiles == 0 || !model.keychain.hasMasterKey() || model.manifestRequiresRecoveryKey)
             }
 
             Divider().padding(.leading, 48)
@@ -1047,7 +1060,7 @@ struct SettingsView: View {
                     activeMaintenanceSheet = MaintenanceSheetMode(operation: .rotateKey)
                 }
                 .buttonStyle(.bordered)
-                .disabled(model.maintenanceSnapshot != nil || model.storageChatID == 0 || !model.keychain.hasMasterKey())
+                .disabled(model.maintenanceSnapshot != nil || model.storageChatID == 0 || !model.keychain.hasMasterKey() || model.manifestRequiresRecoveryKey)
             }
         }
     }
@@ -1161,6 +1174,11 @@ struct SettingsView: View {
                         Task { await model.pauseMaintenance() }
                     }
                     .buttonStyle(.bordered)
+                } else if job.failedFiles > 0 && job.remainingFiles == 0 {
+                    Button(L10n.tr("maint.retryFailedBtn", Int64(job.failedFiles))) {
+                        Task { await model.retryFailedMaintenance() }
+                    }
+                    .buttonStyle(.borderedProminent)
                 } else {
                     Button(L10n.tr("maint.resumeBtn")) {
                         Task { await model.resumeMaintenance() }
@@ -1662,6 +1680,7 @@ private struct StorageMaintenanceSheet: View {
 
                 Toggle(L10n.tr("maint.sheet.includeVersions"), isOn: $includeVersions)
                     .font(.system(size: 12.5))
+                    .disabled(operation == .rotateKey)
 
                 if includeExternal && operation != .decryptAll && operation != .rotateKey {
                     VStack(alignment: .leading, spacing: 3) {
@@ -1706,6 +1725,18 @@ private struct StorageMaintenanceSheet: View {
                     Spacer()
                 }
 
+                if !isCalculating && previewCount > 0 {
+                    let eta = StorageMaintenancePolicy.estimateDurationRange(fileCount: previewCount, totalBytes: previewBytes)
+                    HStack(spacing: 6) {
+                        Image(systemName: "clock")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                        Text(Self.formattedETA(minMinutes: eta.minMinutes, maxMinutes: eta.maxMinutes))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 if !isCalculating && previewCount > 0 && previewPeakSSDBytes > 0 {
                     let peakStr = ByteCountFormatter.string(fromByteCount: previewPeakSSDBytes, countStyle: .file)
                     if let avail = previewAvailableSSDBytes {
@@ -1747,6 +1778,9 @@ private struct StorageMaintenanceSheet: View {
                 warningBullet(L10n.tr("maint.sheet.warnItem1"))
                 warningBullet(L10n.tr("maint.sheet.warnItem2"))
                 warningBullet(L10n.tr("maint.sheet.warnItem3"))
+                if operation == .rotateKey {
+                    warningBullet(L10n.tr("maint.sheet.rotateWarnExtra"))
+                }
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1800,6 +1834,15 @@ private struct StorageMaintenanceSheet: View {
         }
     }
 
+    private static func formattedETA(minMinutes: Int, maxMinutes: Int) -> String {
+        if maxMinutes >= 120 {
+            let minH = max(1, minMinutes / 60)
+            let maxH = max(minH + 1, Int(ceil(Double(maxMinutes) / 60.0)))
+            return L10n.tr("maint.sheet.etaHours", Int64(minH), Int64(maxH))
+        }
+        return L10n.tr("maint.sheet.etaMinutes", Int64(max(1, minMinutes)), Int64(max(1, maxMinutes)))
+    }
+
     private func recomputePreview() {
         isCalculating = true
         let opts = currentOptions
@@ -1810,6 +1853,111 @@ private struct StorageMaintenanceSheet: View {
             previewPeakSSDBytes = res.peakSSDBytes
             previewAvailableSSDBytes = res.availableWithCacheBytes
             isCalculating = false
+        }
+    }
+}
+
+private struct ManifestEncryptTogglePrompt: Identifiable {
+    let enabling: Bool
+    var id: String { enabling ? "enable" : "disable" }
+}
+
+private struct ManifestEncryptionConfirmSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+
+    let enabling: Bool
+
+    @State private var acknowledgedBackup: Bool = false
+    @State private var isApplying: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill((enabling ? Color.indigo : Color.orange).gradient)
+                        .frame(width: 36, height: 36)
+                    Image(systemName: enabling ? "lock.doc.fill" : "doc.text.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(enabling
+                        ? L10n.tr("maint.manifestEncSheet.titleEnable")
+                        : L10n.tr("maint.manifestEncSheet.titleDisable"))
+                        .font(.headline)
+                    Text(enabling
+                        ? L10n.tr("maint.manifestEncSheet.descEnable")
+                        : L10n.tr("maint.manifestEncSheet.descDisable"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            if enabling {
+                VStack(alignment: .leading, spacing: 7) {
+                    Label(L10n.tr("maint.sheet.warnTitle"), systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.orange)
+
+                    bullet(L10n.tr("maint.manifestEncSheet.warn1"))
+                    bullet(L10n.tr("maint.manifestEncSheet.warn2"))
+                    bullet(L10n.tr("maint.manifestEncSheet.warn3"))
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(colorScheme == .dark ? 0.14 : 0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color.orange.opacity(0.28), lineWidth: 1)
+                )
+
+                Toggle(L10n.tr("maint.manifestEncSheet.ackCheckbox"), isOn: $acknowledgedBackup)
+                    .font(.system(size: 12.5))
+            }
+
+            HStack {
+                Spacer()
+                Button(L10n.tr("common.cancel")) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(isApplying)
+                Button {
+                    isApplying = true
+                    Task {
+                        await model.setManifestEncryptionEnabled(enabling)
+                        isApplying = false
+                        dismiss()
+                    }
+                } label: {
+                    if isApplying {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Text(enabling
+                            ? L10n.tr("maint.manifestEncSheet.confirmEnable")
+                            : L10n.tr("maint.manifestEncSheet.confirmDisable"))
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isApplying || (enabling && !acknowledgedBackup))
+            }
+        }
+        .padding(22)
+        .frame(width: 500)
+    }
+
+    private func bullet(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Text("•")
+                .font(.system(size: 11.5, weight: .bold))
+                .foregroundStyle(.secondary)
+            Text(text)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
